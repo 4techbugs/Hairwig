@@ -708,6 +708,120 @@ textarea:focus-visible {
   background: #eee8fa;
 }
 
+.dashboard-branch-summary {
+  margin: 0 0 18px;
+  padding: 22px;
+}
+
+.dashboard-summary-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.dashboard-summary-heading h3 {
+  margin: 0;
+  color: #302d46;
+  font-size: 1rem;
+}
+
+.dashboard-summary-heading p {
+  margin: 5px 0 0;
+  color: #817b90;
+  font-size: 0.78rem;
+}
+
+.dashboard-loading { color: #7653c8; font-size: 0.8rem; }
+
+.dashboard-period-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.dashboard-period-filters label {
+  display: grid;
+  gap: 6px;
+  min-width: 160px;
+  color: #514b63;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.dashboard-period-filters input,
+.dashboard-period-filters select {
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid #e4dfed;
+  border-radius: 9px;
+  color: #332d48;
+  background: #fff;
+}
+
+.branch-payment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.branch-payment-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #eae5f2;
+  border-radius: 13px;
+  background: linear-gradient(145deg, #fff, #fbfaff);
+}
+
+.branch-payment-card h4 {
+  margin: 0 0 12px;
+  color: #302d46;
+  font-size: 0.9rem;
+}
+
+.branch-payment-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.branch-payment-mode {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #e9e3f3;
+  border-radius: 10px;
+  color: #514b63;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.branch-payment-mode:hover { transform: translateY(-1px); border-color: #a88be0; }
+.branch-payment-mode.is-selected { border-color: #7653c8; background: #f3edff; box-shadow: 0 0 0 2px rgb(118 83 200 / 10%); }
+.branch-payment-mode span { color: #817b90; font-size: 0.69rem; font-weight: 700; text-transform: uppercase; }
+.branch-payment-mode strong { overflow: hidden; color: #332d48; font-size: 0.85rem; text-overflow: ellipsis; white-space: nowrap; }
+.branch-payment-mode small { color: #8a8498; font-size: 0.68rem; }
+
+.dashboard-summary-empty { grid-column: 1 / -1; margin: 8px 0; color: #817b90; font-size: 0.85rem; }
+
+.dashboard-selected-bills { margin-top: 22px; }
+.dashboard-selected-bills .sale-table-scroll { overflow-x: auto; border: 1px solid #eeeaf4; border-radius: 10px; }
+.dashboard-selected-bills table { min-width: 700px; }
+.dashboard-selected-bills th, .dashboard-selected-bills td { padding: 10px 12px; }
+
+@media (max-width: 620px) {
+  .dashboard-branch-summary { padding: 16px; }
+  .branch-payment-grid { grid-template-columns: minmax(0, 1fr); }
+  .branch-payment-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-summary-heading { align-items: flex-start; }
+}
+
 .form-card,
 .list-card {
   margin: 0 0 18px;
@@ -1176,10 +1290,42 @@ tbody tr:last-child td {
 }
 
 .sale-lines-table input:not([type="checkbox"]),
-.sale-lines-table select {
+.sale-lines-table select,
+.sale-lines-table textarea {
   width: 100%;
   min-width: 0;
   padding: 8px 6px;
+}
+
+.sale-lines-table textarea {
+  min-height: 54px;
+  resize: vertical;
+}
+
+.sale-line-remarks-row td {
+  padding: 2px 10px 12px !important;
+  border-top: 0;
+  background: #fbfaff;
+}
+
+.sale-line-remarks-row label {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.sale-line-remarks-row label span {
+  color: #77718a;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.sale-line-remarks-row textarea {
+  box-sizing: border-box;
+  min-height: 42px;
+  resize: vertical;
 }
 
 .sale-lines-table td:first-child .danger-btn {
@@ -1215,11 +1361,23 @@ tbody tr:last-child td {
 .treatment-lines-table th:nth-child(7), .treatment-lines-table td:nth-child(7) { width: 17%; }
 .treatment-lines-table th:nth-child(8), .treatment-lines-table td:nth-child(8) { width: 8%; }
 
-.item-lines-table th:nth-child(2), .item-lines-table td:nth-child(2) { width: 20%; }
+.item-lines-table th:nth-child(2), .item-lines-table td:nth-child(2) { width: 45%; }
 .item-lines-table th:nth-child(3), .item-lines-table td:nth-child(3) { width: 16%; }
 .item-lines-table th:nth-child(4), .item-lines-table td:nth-child(4) { width: 8%; }
 .item-lines-table th:nth-child(5), .item-lines-table td:nth-child(5) { width: 14%; }
-.item-lines-table th:nth-child(6), .item-lines-table td:nth-child(6) { width: 35%; }
+
+.bill-list-card tfoot th,
+.payments-list-card tfoot th {
+  padding: 12px 8px;
+  border-top: 2px solid #ded6ec;
+  color: #332d48;
+  background: #f7f4fc;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bill-list-card tfoot th:first-child,
+.payments-list-card tfoot th:first-child { text-align: left; }
 
 .sale-summary {
   position: sticky;
@@ -1650,6 +1808,7 @@ tbody tr:last-child td {
 .bill-view-table td:first-child { min-width: 180px; white-space: normal; }
 .bill-view-table td strong { display: block; color: #302a43; font-size: 12px; }
 .bill-view-table td small { display: block; margin-top: 3px; color: #8b8599; font-size: 10px; }
+.bill-view-table td .bill-line-remarks { margin-top: 6px; color: #5f586b; font-size: 10px; }
 .bill-view-table .bill-view-amount { color: #302a43; font-weight: 700; text-align: right; }
 .bill-view-table th:last-child { text-align: right; }
 .bill-view-empty { padding: 22px !important; color: #817c90 !important; text-align: center; }
@@ -1719,24 +1878,70 @@ tbody tr:last-child td {
 }
 
 @media print {
-  body * {
-    visibility: hidden !important;
-  }
+  @page { size: A4 portrait; margin: 8mm; }
 
-  .bill-print-sheet,
-  .bill-print-sheet * {
-    visibility: visible !important;
-  }
+  body { margin: 0 !important; background: #fff !important; }
+  body > #root { display: none !important; }
 
   .bill-print-sheet {
-    position: absolute;
-    inset: 0;
-    display: block;
-    width: 100%;
-    padding: 24px;
-    color: #111;
+    position: static;
+    display: block !important;
+    box-sizing: border-box;
+    width: auto;
+    margin: 0;
+    padding: 0;
+    color: #211b17;
     background: #fff;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 9pt;
+    line-height: 1.3;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
+
+  .bill-print-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 104px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid #a94f26;
+  }
+
+  .bill-print-logo { position: relative; flex: 0 0 100px; width: 100px; height: 104px; overflow: hidden; }
+  .bill-print-logo img { position: absolute; top: -59px; left: -62px; display: block; width: 225px; height: 225px; max-width: none; object-fit: contain; }
+  .bill-print-heading { text-align: right; }
+  .bill-print-heading span, .bill-print-label { color: #a94f26; font-size: 8pt; font-weight: 700; letter-spacing: 1.5px; }
+  .bill-print-heading h1 { margin: 3px 0; font-size: 22pt; }
+  .bill-print-heading strong { font-size: 11pt; }
+  .bill-print-branch, .bill-print-tax { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; }
+  .bill-print-branch { align-items: flex-start; }
+  .bill-print-branch p { max-width: 410px; margin: 2px 0 0; color: #554c46; font-size: 8pt; }
+  .bill-print-tax { border-bottom: 1px solid #ded8d3; color: #554c46; font-size: 9pt; }
+  .bill-print-tax b { color: #211b17; margin-right: 4px; }
+  .bill-print-customer { margin: 12px 0; padding: 9px 12px; border-left: 3px solid #a94f26; background: #f7f3ef !important; break-inside: avoid; }
+  .bill-print-customer h2 { margin: 5px 0 2px; font-size: 13pt; }
+  .bill-print-customer p { margin: 2px 0; color: #554c46; }
+
+  .bill-print-table { margin-top: 6px; table-layout: fixed; }
+  .bill-print-line-remarks { display: block; margin-top: 3px; color: #554c46; font-size: 8pt; white-space: normal; }
+  .bill-print-table th { color: #fff !important; background: #26211e !important; font-size: 8pt; letter-spacing: .5px; text-transform: uppercase; }
+  .bill-print-table th:first-child { width: 40%; }
+  .bill-print-table th:nth-child(2) { width: 14%; }
+  .bill-print-table th:nth-child(3) { width: 10%; }
+  .bill-print-table th:nth-child(4), .bill-print-table th:nth-child(5) { width: 18%; }
+  .bill-print-table td:nth-child(n+3), .bill-print-table th:nth-child(n+3) { text-align: right; }
+  .bill-print-table tbody tr:nth-child(even) { background: #faf8f6 !important; }
+  .bill-print-table tr { break-inside: avoid; }
+
+  .bill-print-summary { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 12px; break-inside: avoid; }
+  .bill-print-payment { display: grid; gap: 5px; padding-top: 5px; }
+  .bill-print-total { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-width: 205px; padding: 9px 12px; color: #fff; background: #a94f26 !important; }
+  .bill-print-total strong { font-size: 15pt; }
+  .bill-print-terms { margin-top: 12px; padding-top: 8px; border-top: 1px solid #d8d0ca; break-inside: avoid; }
+  .bill-print-terms h3 { margin: 0 0 7px; font-size: 10pt; }
+  .bill-print-terms ol { margin: 0; padding-left: 20px; }
+  .bill-print-footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 18px; padding-top: 7px; border-top: 1px solid #d8d0ca; color: #756a62; font-size: 8pt; break-inside: avoid; }
 
   .bill-print-sheet table {
     width: 100%;
@@ -1745,20 +1950,9 @@ tbody tr:last-child td {
 
   .bill-print-sheet th,
   .bill-print-sheet td {
-    padding: 8px;
-    border: 1px solid #aaa;
+    padding: 6px 7px;
+    border: 1px solid #ded8d3;
     text-align: left;
-  }
-
-  .bill-print-terms {
-    margin-top: 24px;
-    padding-top: 12px;
-    border-top: 1px solid #888;
-    break-inside: avoid;
-  }
-
-  .bill-print-terms h3 {
-    margin: 0 0 8px;
   }
 
   .bill-print-terms ol {

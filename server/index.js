@@ -2299,13 +2299,14 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
     if (!bill) return res.status(404).json({ message: 'Bill not found.' });
     if (!isSuperAdmin(req) && bill.BranchId !== req.user.branchId) return res.status(403).json({ message: 'Access denied.' });
     const branch = mockData.branches.find((item) => item.BranchId === bill.BranchId);
-    const terms = bill.Terms?.length ? bill.Terms : branch?.Terms || [];
+    const terms = branch?.Terms?.length ? branch.Terms : bill.Terms || [];
     const payments = mockData.payments
       .filter((payment) => (payment.SaleBillId || payment.BillId) === billId)
       .map(({ PaymentId, PaymentMode, Amount }) => ({ PaymentId, PaymentMode, Amount }));
     const paidAmount = payments.reduce((sum, payment) => sum + Number(payment.Amount || 0), 0);
     return res.json({
       ...bill,
+      BranchAddress: bill.BranchAddress || branch?.Address || '',
       BranchGSTIN: bill.BranchGSTIN || branch?.GSTIN || branch?.GSTNumber || '',
       BranchStateCode: bill.BranchStateCode || branch?.StateCode || '',
       PaidAmount: paidAmount,
@@ -2325,7 +2326,7 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
       .input('IsSuperAdmin', sql.Bit, isSuperAdmin(req))
       .input('BranchId', sql.UniqueIdentifier, req.user.branchId || null)
       .query(`
-        SELECT b.BillId AS SaleBillId, b.BranchId, br.BranchName,
+        SELECT b.BillId AS SaleBillId, b.BranchId, br.BranchName, br.Address AS BranchAddress,
                b.BranchGSTIN, b.BranchStateCode, b.BillNumber,
                b.BillDate, b.CustomerName, b.CustomerMobile, b.CustomerAddress,
                b.CustomerEmail, b.CustomerGSTNumber, b.NextServiceDate, b.PreviousBalance, b.PaymentMode,
@@ -2340,7 +2341,7 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
     if (!bill) return res.status(404).json({ message: 'Bill not found.' });
     const [treatments, items, payments, terms] = await Promise.all([
       pool.request().input('BillId', sql.UniqueIdentifier, billId)
-        .query('SELECT TreatmentId, TreatmentName, HSNCode, StaffName, TaxRate, GSTAmount, Price, IsPrinted FROM dbo.SaleBillTreatments WHERE BillId = @BillId ORDER BY SrNo'),
+        .query('SELECT TreatmentId, TreatmentName, HSNCode, StaffName, Remarks, TaxRate, GSTAmount, Price, IsPrinted FROM dbo.SaleBillTreatments WHERE BillId = @BillId ORDER BY SrNo'),
       pool.request().input('BillId', sql.UniqueIdentifier, billId)
         .query('SELECT ItemId, ItemName, Description AS Remarks, Quantity, Unit, Rate, TaxPercent AS TaxRate, TaxAmount, LineTotal FROM dbo.SaleBillItems WHERE BillId = @BillId ORDER BY SrNo'),
       pool.request().input('BillId', sql.UniqueIdentifier, billId)
@@ -2369,13 +2370,10 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
           END
         `),
     ]);
-    let billTerms = terms.recordset;
-    if (!billTerms.length) {
-      const branchTerms = await pool.request()
-        .input('BranchId', sql.UniqueIdentifier, bill.BranchId)
-        .query('SELECT DisplayOrder, TermText FROM dbo.BranchTermsConditions WHERE BranchId = @BranchId AND IsActive = 1 ORDER BY DisplayOrder, TermId');
-      billTerms = branchTerms.recordset;
-    }
+    const branchTerms = await pool.request()
+      .input('BranchId', sql.UniqueIdentifier, bill.BranchId)
+      .query('SELECT DisplayOrder, TermText FROM dbo.BranchTermsConditions WHERE BranchId = @BranchId AND IsActive = 1 ORDER BY DisplayOrder, TermId');
+    const billTerms = branchTerms.recordset.length ? branchTerms.recordset : terms.recordset;
     const paidAmount = payments.recordset.reduce((sum, payment) => sum + Number(payment.Amount || 0), 0);
     return res.json({ ...bill, PaidAmount: paidAmount, Treatments: treatments.recordset, Items: items.recordset, Payments: payments.recordset, Terms: billTerms });
   } catch (error) {
@@ -2426,6 +2424,7 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
   if (treatmentInputs.length > 100 || itemInputs.length > 100
       || treatmentInputs.some((row) => !isValidId(String(row.TreatmentId || '').trim())
         || String(row.StaffName || '').length > 120
+        || String(row.Remarks || '').length > 300
         || !Number.isFinite(Number(row.Price)) || Number(row.Price) < 0
         || !Number.isFinite(Number(row.GSTAmount)) || Number(row.GSTAmount) < 0)
       || itemInputs.some((row) => !isValidId(String(row.ItemId || '').trim())
@@ -2494,7 +2493,7 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
       const price = roundMoney(Number(row.Price));
       const gstAmount = roundMoney(Number(row.GSTAmount));
       if (gstAmount > price) { await transaction.rollback(); transactionStarted = false; return res.status(400).json({ message: 'GST amount cannot be greater than the treatment price.' }); }
-      treatments.push({ TreatmentId: selected.TreatmentId, TreatmentName: selected.TreatmentName, HSNCode: selected.HSNCode || '', StaffName: String(row.StaffName || '').trim(), TaxRate: Number(selected.TaxRate), GSTAmount: gstAmount, Price: price, IsPrinted: row.IsPrinted === true });
+      treatments.push({ TreatmentId: selected.TreatmentId, TreatmentName: selected.TreatmentName, HSNCode: selected.HSNCode || '', StaffName: String(row.StaffName || '').trim(), Remarks: String(row.Remarks || '').trim(), TaxRate: Number(selected.TaxRate), GSTAmount: gstAmount, Price: price, IsPrinted: row.IsPrinted === true });
     }
     const items = [];
     for (const row of itemInputs) {
@@ -2610,9 +2609,10 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
       await transaction.request().input('BillId', sql.UniqueIdentifier, billId).input('SrNo', sql.Int, index + 1)
         .input('TreatmentId', sql.UniqueIdentifier, row.TreatmentId).input('TreatmentName', sql.NVarChar(180), row.TreatmentName)
         .input('HSNCode', sql.NVarChar(20), row.HSNCode)
-        .input('StaffName', sql.NVarChar(120), row.StaffName).input('TaxRate', sql.Decimal(5, 2), row.TaxRate)
+        .input('StaffName', sql.NVarChar(120), row.StaffName).input('Remarks', sql.NVarChar(300), row.Remarks)
+        .input('TaxRate', sql.Decimal(5, 2), row.TaxRate)
         .input('GSTAmount', sql.Decimal(18, 2), row.GSTAmount).input('Price', sql.Decimal(18, 2), row.Price).input('IsPrinted', sql.Bit, row.IsPrinted)
-        .query(`INSERT INTO dbo.SaleBillTreatments (TreatmentLineId, BillId, SrNo, TreatmentId, TreatmentName, HSNCode, StaffName, TaxRate, GSTAmount, Price, IsPrinted, CreatedAt) VALUES (NEWID(), @BillId, @SrNo, @TreatmentId, @TreatmentName, @HSNCode, @StaffName, @TaxRate, @GSTAmount, @Price, @IsPrinted, SYSUTCDATETIME())`);
+        .query(`INSERT INTO dbo.SaleBillTreatments (TreatmentLineId, BillId, SrNo, TreatmentId, TreatmentName, HSNCode, StaffName, Remarks, TaxRate, GSTAmount, Price, IsPrinted, CreatedAt) VALUES (NEWID(), @BillId, @SrNo, @TreatmentId, @TreatmentName, @HSNCode, @StaffName, @Remarks, @TaxRate, @GSTAmount, @Price, @IsPrinted, SYSUTCDATETIME())`);
     }
     for (let index = 0; index < items.length; index += 1) {
       const row = items[index];
@@ -2726,7 +2726,8 @@ app.post('/api/bills', authRequired, async (req, res) => {
   if (treatmentInputs.some((row) => !isValidId(String(row.TreatmentId || '').trim())
       || String(row.StaffName || '').length > 120
       || (row.Price !== undefined && (!Number.isFinite(Number(row.Price)) || Number(row.Price) < 0))
-      || (row.GSTAmount !== undefined && (!Number.isFinite(Number(row.GSTAmount)) || Number(row.GSTAmount) < 0)))) {
+      || (row.GSTAmount !== undefined && (!Number.isFinite(Number(row.GSTAmount)) || Number(row.GSTAmount) < 0))
+      || String(row.Remarks || '').length > 300)) {
     return res.status(400).json({ message: 'A treatment selection, price, or staff name is invalid.' });
   }
   if (itemInputs.some((row) => !isValidId(String(row.ItemId || '').trim())
@@ -2838,6 +2839,7 @@ app.post('/api/bills', authRequired, async (req, res) => {
         TreatmentName: selected.TreatmentName,
         HSNCode: selected.HSNCode || '',
         StaffName: String(row.StaffName || '').trim(),
+        Remarks: String(row.Remarks || '').trim(),
         TaxRate: taxRate,
         GSTAmount: gstAmount,
         Price: roundMoney(price),
@@ -3038,15 +3040,16 @@ app.post('/api/bills', authRequired, async (req, res) => {
         .input('TreatmentName', sql.NVarChar(180), row.TreatmentName)
         .input('HSNCode', sql.NVarChar(20), row.HSNCode)
         .input('StaffName', sql.NVarChar(120), row.StaffName)
+        .input('Remarks', sql.NVarChar(300), row.Remarks)
         .input('TaxRate', sql.Decimal(5, 2), row.TaxRate)
         .input('GSTAmount', sql.Decimal(18, 2), row.GSTAmount)
         .input('Price', sql.Decimal(18, 2), row.Price)
         .input('IsPrinted', sql.Bit, row.IsPrinted)
         .query(`
           INSERT INTO dbo.SaleBillTreatments
-            (TreatmentLineId, BillId, SrNo, TreatmentId, TreatmentName, HSNCode, StaffName, TaxRate, GSTAmount, Price, IsPrinted, CreatedAt)
+            (TreatmentLineId, BillId, SrNo, TreatmentId, TreatmentName, HSNCode, StaffName, Remarks, TaxRate, GSTAmount, Price, IsPrinted, CreatedAt)
           VALUES
-            (NEWID(), @BillId, @SrNo, @TreatmentId, @TreatmentName, @HSNCode, @StaffName, @TaxRate, @GSTAmount, @Price, @IsPrinted, SYSUTCDATETIME())
+            (NEWID(), @BillId, @SrNo, @TreatmentId, @TreatmentName, @HSNCode, @StaffName, @Remarks, @TaxRate, @GSTAmount, @Price, @IsPrinted, SYSUTCDATETIME())
         `);
     }
 

@@ -77,6 +77,7 @@ BEGIN
         TreatmentName nvarchar(180) NOT NULL,
         HSNCode nvarchar(20) NOT NULL CONSTRAINT DF_SaleBillTreatments_HSNCode DEFAULT N'',
         StaffName nvarchar(120) NOT NULL CONSTRAINT DF_SaleBillTreatments_Staff DEFAULT N'',
+        Remarks nvarchar(300) NOT NULL CONSTRAINT DF_SaleBillTreatments_Remarks DEFAULT N'',
         TaxRate decimal(5,2) NOT NULL,
         GSTAmount decimal(18,2) NOT NULL,
         Price decimal(18,2) NOT NULL,
@@ -95,6 +96,13 @@ IF COL_LENGTH(N'dbo.SaleBillTreatments', N'HSNCode') IS NULL
 BEGIN
     ALTER TABLE dbo.SaleBillTreatments ADD HSNCode nvarchar(20) NOT NULL
         CONSTRAINT DF_SaleBillTreatments_HSNCode DEFAULT N'';
+END;
+GO
+
+IF COL_LENGTH(N'dbo.SaleBillTreatments', N'Remarks') IS NULL
+BEGIN
+    ALTER TABLE dbo.SaleBillTreatments ADD Remarks nvarchar(300) NOT NULL
+        CONSTRAINT DF_SaleBillTreatments_Remarks DEFAULT N'';
 END;
 GO
 

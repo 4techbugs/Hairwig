@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BrowserRouter, Navigate, Route, Routes, Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import './App.css';
@@ -340,6 +341,31 @@ function LoginPage() {
   );
 }
 
+const dashboardPaymentModes = ['Cash', 'Online', 'Card', 'UPI', 'MIX', 'Bank Transfer'];
+
+function localDateValue(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function getDashboardDateRange(period) {
+  const today = new Date();
+  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  let start = new Date(end);
+  if (period === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  else if (period === 'month') start = new Date(end.getFullYear(), end.getMonth(), 1);
+  return { fromDate: localDateValue(start), toDate: localDateValue(end) };
+}
+
+function normalizeDashboardPaymentMode(mode) {
+  const normalized = String(mode || 'Cash').trim().toUpperCase();
+  if (normalized === 'UPI') return 'UPI';
+  if (normalized === 'MIX') return 'MIX';
+  if (normalized === 'ONLINE') return 'Online';
+  if (normalized === 'CARD') return 'Card';
+  if (normalized === 'BANK TRANSFER') return 'Bank Transfer';
+  return 'Cash';
+}
+
 function DashboardPage() {
   const { auth, hasAccess } = useAuth();
   const roleCode = getAuthRoleCode(auth.user);
@@ -347,11 +373,80 @@ function DashboardPage() {
   const showUserMasterLink = roleCode !== 'USER'
     && (roleCode === 'BRANCH_ADMIN' || hasAccess('users', 'canView'));
   const [stats, setStats] = useState({ totalBranches: 0, totalUsers: 0, totalBills: 0, totalPayments: 0, monthlyRevenue: 0, pendingCollection: 0 });
+  const [period, setPeriod] = useState('month');
+  const [dateRange, setDateRange] = useState(() => getDashboardDateRange('month'));
+  const [summaryBills, setSummaryBills] = useState([]);
+  const [summaryBranches, setSummaryBranches] = useState([]);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+  const [selectedPaymentGroup, setSelectedPaymentGroup] = useState(null);
 
   useEffect(() => {
     if (!auth.token) return;
     api.get('/dashboard/stats').then((response) => setStats(response.data)).catch(() => {});
   }, [auth.token]);
+
+  useEffect(() => {
+    if (!auth.token || !hasAccess('bills', 'canView')) return undefined;
+    if (dateRange.fromDate && dateRange.toDate && dateRange.fromDate > dateRange.toDate) {
+      setSummaryError('From date must be on or before To date.');
+      setSummaryBills([]);
+      setSummaryLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setSummaryLoading(true);
+    setSummaryError('');
+    const requests = [api.get('/bills', { params: dateRange })];
+    if (hasAccess('branches', 'canView')) requests.push(api.get('/branches', { params: { activeOnly: true } }));
+    Promise.allSettled(requests).then(([billResult, branchResult]) => {
+      if (!active) return;
+      if (billResult.status === 'fulfilled') setSummaryBills(billResult.value.data);
+      else {
+        setSummaryBills([]);
+        setSummaryError(billResult.reason.response?.data?.message || 'Could not load branch bill totals.');
+      }
+      setSummaryBranches(branchResult?.status === 'fulfilled' ? branchResult.value.data : []);
+    }).finally(() => {
+      if (active) setSummaryLoading(false);
+    });
+    return () => { active = false; };
+  }, [auth.token, dateRange, hasAccess]);
+
+  const branchPaymentSummary = useMemo(() => {
+    const branchMap = new Map();
+    summaryBranches.forEach((branch) => branchMap.set(String(branch.BranchId), {
+      BranchId: branch.BranchId,
+      BranchName: branch.BranchName,
+      modes: Object.fromEntries(dashboardPaymentModes.map((mode) => [mode, { amount: 0, count: 0 }])),
+    }));
+    summaryBills.forEach((bill) => {
+      const key = String(bill.BranchId || bill.BranchName || 'head-office');
+      if (!branchMap.has(key)) {
+        branchMap.set(key, {
+          BranchId: bill.BranchId,
+          BranchName: bill.BranchName || 'Head Office',
+          modes: Object.fromEntries(dashboardPaymentModes.map((mode) => [mode, { amount: 0, count: 0 }])),
+        });
+      }
+      const branch = branchMap.get(key);
+      const mode = normalizeDashboardPaymentMode(bill.PaymentMode);
+      branch.modes[mode].amount += Number(bill.NetAmount ?? bill.GrandTotal ?? 0);
+      branch.modes[mode].count += 1;
+    });
+    return [...branchMap.values()].sort((a, b) => a.BranchName.localeCompare(b.BranchName));
+  }, [summaryBills, summaryBranches]);
+
+  const selectedBills = selectedPaymentGroup
+    ? summaryBills.filter((bill) => String(bill.BranchId) === String(selectedPaymentGroup.BranchId)
+      && normalizeDashboardPaymentMode(bill.PaymentMode) === selectedPaymentGroup.PaymentMode)
+    : [];
+
+  const changePeriod = (nextPeriod) => {
+    setPeriod(nextPeriod);
+    if (nextPeriod !== 'custom') setDateRange(getDashboardDateRange(nextPeriod));
+    setSelectedPaymentGroup(null);
+  };
 
   return (
     <div>
@@ -365,6 +460,49 @@ function DashboardPage() {
         <StatCard title="Revenue" value={`₹${stats.monthlyRevenue.toLocaleString()}`} />
         <StatCard title="Pending" value={`₹${stats.pendingCollection.toLocaleString()}`} />
       </div>
+
+      {hasAccess('bills', 'canView') && <section className="card dashboard-branch-summary">
+        <div className="dashboard-summary-heading">
+          <div><h3>Branch-wise bill collection</h3><p>Payment mode ke hisaab se branch ke bills aur amount dekhein.</p></div>
+          {summaryLoading && <span className="dashboard-loading">Loading...</span>}
+        </div>
+        <div className="dashboard-period-filters">
+          <label><span>Duration</span><select value={period} onChange={(event) => changePeriod(event.target.value)}>
+            <option value="today">Today</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom date range</option>
+          </select></label>
+          <label><span>From date</span><input type="date" value={dateRange.fromDate} onChange={(event) => { setPeriod('custom'); setDateRange((current) => ({ ...current, fromDate: event.target.value })); setSelectedPaymentGroup(null); }} /></label>
+          <label><span>To date</span><input type="date" value={dateRange.toDate} onChange={(event) => { setPeriod('custom'); setDateRange((current) => ({ ...current, toDate: event.target.value })); setSelectedPaymentGroup(null); }} /></label>
+        </div>
+        {summaryError && <div className="error-box" role="alert">{summaryError}</div>}
+        <div className="branch-payment-grid">
+          {branchPaymentSummary.map((branch) => (
+            <article className="branch-payment-card" key={branch.BranchId || branch.BranchName}>
+              <h4>{branch.BranchName}</h4>
+              <div className="branch-payment-modes">
+                {dashboardPaymentModes.map((mode) => {
+                  const totals = branch.modes[mode];
+                  const selected = selectedPaymentGroup?.BranchId === branch.BranchId && selectedPaymentGroup?.PaymentMode === mode;
+                  return <button type="button" className={`branch-payment-mode${selected ? ' is-selected' : ''}`} key={mode} aria-pressed={selected} onClick={() => setSelectedPaymentGroup(selected ? null : { BranchId: branch.BranchId, BranchName: branch.BranchName, PaymentMode: mode })}>
+                    <span>{mode}</span><strong>{formatINR(totals.amount)}</strong><small>{totals.count} bill{totals.count === 1 ? '' : 's'}</small>
+                  </button>;
+                })}
+              </div>
+            </article>
+          ))}
+          {!summaryLoading && !summaryError && !branchPaymentSummary.length && <p className="dashboard-summary-empty">Selected duration mein koi branch bill nahi mila.</p>}
+        </div>
+        {selectedPaymentGroup && <section className="dashboard-selected-bills">
+          <div className="dashboard-summary-heading"><div><h3>{selectedPaymentGroup.BranchName} · {selectedPaymentGroup.PaymentMode} bills</h3><p>{selectedBills.length} matching bills</p></div><button type="button" className="table-btn" onClick={() => setSelectedPaymentGroup(null)}>Close</button></div>
+          <div className="sale-table-scroll"><table><thead><tr><th>Bill No.</th><th>Client</th><th>Date</th><th>Amount</th><th>Paid</th><th>Balance</th></tr></thead><tbody>
+            {selectedBills.map((bill) => {
+              const total = Number(bill.NetAmount ?? bill.GrandTotal ?? 0);
+              const paid = Number(bill.PaidAmount || 0);
+              return <tr key={bill.SaleBillId || bill.BillNumber}><td>{bill.BillNumber}</td><td>{bill.CustomerName}</td><td>{String(bill.BillDate || '').slice(0, 10)}</td><td>{formatINR(total)}</td><td>{formatINR(paid)}</td><td>{formatINR(Math.max(0, total - paid))}</td></tr>;
+            })}
+            {!selectedBills.length && <tr><td colSpan="6">Is mode aur branch ke liye koi bill nahi mila.</td></tr>}
+          </tbody></table></div>
+        </section>}
+      </section>}
 
       <div className="grid-two">
         <div className="card section-card">
@@ -636,12 +774,12 @@ function BranchesPage() {
           </form>
         </section>
       </div>}
-      {printBill && <section className="bill-print-sheet">
+      {printBill && createPortal(<section className="bill-print-sheet">
         <h1>HairWigHouse</h1><h2>Sale Bill {printBill.BillNumber}</h2><p>{printBill.BranchName} · {String(printBill.BillDate || '').slice(0, 10)}</p>
         <h3>{printBill.CustomerName}</h3><p>{printBill.CustomerMobile} · {printBill.CustomerAddress}</p>
         <table><thead><tr><th>Description</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>
-          {printBill.Treatments?.filter((row) => row.IsPrinted).map((row, index) => <tr key={`pt-${index}`}><td>{row.TreatmentName}</td><td>1</td><td>{formatINR(row.Price)}</td><td>{formatINR(row.Price)}</td></tr>)}
-          {printBill.Items?.map((row, index) => <tr key={`pi-${index}`}><td>{row.ItemName}</td><td>—</td><td>{row.Quantity} {row.Unit}</td><td>{formatINR(row.Rate)}</td><td>{formatINR(row.LineTotal)}</td></tr>)}
+          {(printBill.Treatments || printBill.TreatmentItems || printBill.SaleBillTreatments || []).map((row, index) => <tr key={`pt-${index}`}><td>{row.TreatmentName || row.Description || 'Treatment'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity ?? 1}</td><td>{formatINR(row.Price ?? row.Rate ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? row.Price ?? row.Rate ?? 0)}</td></tr>)}
+          {(printBill.Items || printBill.BillItems || printBill.SaleBillItems || []).map((row, index) => <tr key={`pi-${index}`}><td>{row.ItemName || row.Description || 'Item'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity} {row.Unit}</td><td>{formatINR(row.Rate ?? row.Price ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? 0)}</td></tr>)}
         </tbody></table><p><strong>Payment mode:</strong> {printBill.PaymentMode}</p><h2>Total: {formatINR(printBill.NetAmount)}</h2>
         <section className="bill-print-terms"><h3>Terms &amp; Conditions</h3><ol>{printBill.Terms?.map((term, index) => <li key={term.TermId || term.TermText || index}>{typeof term === 'string' ? term : term.TermText}</li>)}</ol></section>
       </section>}
@@ -1204,13 +1342,13 @@ function BillsPage({ listOnly = false }) {
   const [treatments, setTreatments] = useState([]);
   const [items, setItems] = useState([]);
   const [form, setForm] = useState({ ...emptyBill, BranchId: auth.user?.BranchId || '' });
-  const [treatmentRows, setTreatmentRows] = useState([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, IsPrinted: false }]);
+  const [treatmentRows, setTreatmentRows] = useState([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }]);
   const [itemRows, setItemRows] = useState([{ ItemId: '', Quantity: 1, Rate: '', Remarks: '' }]);
   const [paymentRows, setPaymentRows] = useState([{ PaymentMode: 'Cash', Amount: '' }]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [billListError, setBillListError] = useState('');
-  const [billFilters, setBillFilters] = useState({ fromDate: '', toDate: '', paymentMode: '' });
+  const [billFilters, setBillFilters] = useState({ fromDate: '', toDate: '', paymentMode: '', branchId: '' });
   const [billColumnFilters, setBillColumnFilters] = useState({});
   const [viewingBill, setViewingBill] = useState(null);
   const [editingBill, setEditingBill] = useState(null);
@@ -1221,6 +1359,7 @@ function BillsPage({ listOnly = false }) {
   const [clientLookupStatus, setClientLookupStatus] = useState({ type: '', message: '' });
   const [previousBalance, setPreviousBalance] = useState(0);
   const autofilledClientRef = useRef(null);
+  const previousGrandTotalRef = useRef(0);
   const selectedBranch = branches.find((branch) => String(branch.BranchId) === String(form.BranchId));
 
   const loadBills = useCallback(async () => {
@@ -1250,8 +1389,8 @@ function BillsPage({ listOnly = false }) {
         && matches(total.toFixed(2), billColumnFilters.total)
         && matches(paid.toFixed(2), billColumnFilters.paid)
         && matches(Math.max(0, total - paid).toFixed(2), billColumnFilters.balance);
-    });
-  }, [billColumnFilters, bills, listOnly]);
+    }).filter((bill) => !billFilters.branchId || String(bill.BranchId) === String(billFilters.branchId));
+  }, [billColumnFilters, billFilters.branchId, bills, listOnly]);
 
   useEffect(() => {
     loadBills();
@@ -1426,6 +1565,17 @@ function BillsPage({ listOnly = false }) {
   const paidTotal = paymentRows.reduce((total, row) => total + Number(row.Amount || 0), 0);
   const balanceDue = Math.max(0, grandTotal - paidTotal);
 
+  useEffect(() => {
+    const previousTotal = previousGrandTotalRef.current;
+    const paymentAmount = Number(paymentRows[0]?.Amount || 0);
+    if (editingBill && paymentRows.length === 1 && paymentAmount > 0
+        && Math.abs(paymentAmount - previousTotal) < 0.01
+        && Math.abs(grandTotal - previousTotal) >= 0.01) {
+      setPaymentRows([{ ...paymentRows[0], Amount: grandTotal.toFixed(2) }]);
+    }
+    previousGrandTotalRef.current = grandTotal;
+  }, [editingBill, grandTotal, paymentRows]);
+
   const handleTreatmentChange = (index, treatmentId) => {
     const selected = treatments.find((treatment) => String(treatment.TreatmentId) === treatmentId);
     const price = Number(selected?.TotalPrice || 0);
@@ -1472,12 +1622,13 @@ function BillsPage({ listOnly = false }) {
       PaymentMode: normalizedPayments.length > 1 ? 'MIX' : (normalizedPayments[0]?.PaymentMode || form.PaymentMode || 'Cash'),
       Payments: normalizedPayments,
       CustomerEmail: String(form.CustomerEmail || '').trim(),
-      Treatments: treatmentRows.filter((row) => row.TreatmentId).map(({ TreatmentId, StaffName, IsPrinted, Price, GSTAmount }) => ({
+      Treatments: treatmentRows.filter((row) => row.TreatmentId).map(({ TreatmentId, StaffName, IsPrinted, Price, GSTAmount, Remarks }) => ({
         TreatmentId,
         StaffName,
         IsPrinted,
         Price: Number(Price),
         GSTAmount: Number(GSTAmount),
+        Remarks: String(Remarks || '').trim(),
       })),
       Items: itemRows.filter((row) => row.ItemId).map(({ ItemId, Quantity, Rate, Remarks }) => ({
         ItemId,
@@ -1498,7 +1649,7 @@ function BillsPage({ listOnly = false }) {
       autofilledClientRef.current = null;
       setClientLookupStatus({ type: '', message: '' });
       setForm({ ...emptyBill, BranchId: form.BranchId });
-      setTreatmentRows([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, IsPrinted: false }]);
+      setTreatmentRows([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }]);
       setItemRows([{ ItemId: '', Quantity: 1, Rate: '', Remarks: '' }]);
       setPaymentRows([{ PaymentMode: 'Cash', Amount: '' }]);
       setPreviousBalance(0);
@@ -1515,6 +1666,7 @@ function BillsPage({ listOnly = false }) {
 
   const populateBillForm = useCallback((bill) => {
     const paidAmount = Number(bill.PaidAmount || 0);
+    previousGrandTotalRef.current = Number(bill.NetAmount ?? bill.GrandTotal ?? 0);
     setForm({
       BranchId: bill.BranchId || '',
       CustomerName: bill.CustomerName || '',
@@ -1545,9 +1697,10 @@ function BillsPage({ listOnly = false }) {
         TaxRate: Number(row.TaxRate || 0),
         GSTAmount: Number(row.GSTAmount || 0),
         Price: Number(row.Price || 0),
+        Remarks: row.Remarks || '',
         IsPrinted: Boolean(row.IsPrinted),
       }))
-      : [{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, IsPrinted: false }]);
+        : [{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }]);
     setItemRows(bill.Items?.length
       ? bill.Items.map((row) => ({
         ItemId: String(row.ItemId),
@@ -1566,7 +1719,7 @@ function BillsPage({ listOnly = false }) {
   }, []);
 
   useEffect(() => {
-    const editBillId = location.state?.editBillId;
+    const editBillId = location.state?.editBillId || new URLSearchParams(location.search).get('editBillId');
     if (!editBillId || listOnly) return undefined;
     let active = true;
     api.get(`/bills/${editBillId}`).then((response) => {
@@ -1577,12 +1730,14 @@ function BillsPage({ listOnly = false }) {
       if (active) navigate('/bills', { replace: true, state: null });
     });
     return () => { active = false; };
-  }, [location.state?.editBillId, listOnly, navigate, populateBillForm]);
+  }, [location.search, location.state?.editBillId, listOnly, navigate, populateBillForm]);
 
   const fetchBillDetail = async (bill, mode) => {
     setBillListError('');
     if (mode === 'edit' && listOnly) {
-      navigate('/bills', { state: { editBillId: bill.SaleBillId } });
+      const editUrl = new URL('/bills', window.location.origin);
+      editUrl.searchParams.set('editBillId', bill.SaleBillId);
+      window.open(editUrl.toString(), '_blank', 'noopener,noreferrer');
       return;
     }
     try {
@@ -1600,7 +1755,7 @@ function BillsPage({ listOnly = false }) {
     setPreviousBalance(0);
     setError('');
     setForm({ ...emptyBill, BranchId: auth.user?.BranchId || branches[0]?.BranchId || '' });
-    setTreatmentRows([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, IsPrinted: false }]);
+    setTreatmentRows([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }]);
     setItemRows([{ ItemId: '', Quantity: 1, Rate: '', Remarks: '' }]);
     setPaymentRows([{ PaymentMode: 'Cash', Amount: '' }]);
   };
@@ -1618,7 +1773,11 @@ function BillsPage({ listOnly = false }) {
 
   useEffect(() => {
     if (!printBill) return undefined;
-    const timer = setTimeout(() => window.print(), 100);
+    const timer = setTimeout(async () => {
+      const logo = document.querySelector('.bill-print-sheet img');
+      if (logo) await logo.decode().catch(() => {});
+      window.print();
+    }, 100);
     const clearPrintBill = () => setPrintBill(null);
     window.addEventListener('afterprint', clearPrintBill);
     return () => { clearTimeout(timer); window.removeEventListener('afterprint', clearPrintBill); };
@@ -1659,10 +1818,6 @@ function BillsPage({ listOnly = false }) {
                     </label>
                   )}
                   <label>
-                    <span>Branch GSTIN</span>
-                    <input value={selectedBranch?.GSTIN || selectedBranch?.GSTNumber || ''} readOnly placeholder="Select a branch" />
-                  </label>
-                  <label>
                     <span>State Code</span>
                     <input value={selectedBranch?.StateCode || ''} readOnly placeholder="Select a branch" />
                   </label>
@@ -1701,7 +1856,7 @@ function BillsPage({ listOnly = false }) {
               <section className="card list-card sale-lines-card">
                 <div className="sale-section-heading">
                   <h3>Treatments</h3>
-                  <button type="button" className="primary-btn" onClick={() => setTreatmentRows([...treatmentRows, { TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, IsPrinted: false }])}>Add Row</button>
+                  <button type="button" className="primary-btn" onClick={() => setTreatmentRows([...treatmentRows, { TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }])}>Add Row</button>
                 </div>
                 <div className="sale-table-scroll">
                   <table className="sale-lines-table treatment-lines-table">
@@ -1710,7 +1865,8 @@ function BillsPage({ listOnly = false }) {
                     </thead>
                     <tbody>
                       {treatmentRows.map((row, index) => (
-                        <tr key={`treatment-${index}`}>
+                        <Fragment key={`treatment-${index}`}>
+                        <tr>
                           <td><button type="button" className="danger-btn sale-row-remove-btn" onClick={() => setTreatmentRows(treatmentRows.filter((_, rowIndex) => rowIndex !== index))} aria-label="Remove treatment" title="Remove treatment"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" /></svg></button></td>
                           <td>
                             <select value={row.TreatmentId} onChange={(event) => handleTreatmentChange(index, event.target.value)}>
@@ -1755,6 +1911,8 @@ function BillsPage({ listOnly = false }) {
                           </td>
                           <td><input type="checkbox" checked={row.IsPrinted} onChange={(event) => setTreatmentRows(treatmentRows.map((current, rowIndex) => rowIndex === index ? { ...current, IsPrinted: event.target.checked } : current))} aria-label="Print treatment" /></td>
                         </tr>
+                        <tr className="sale-line-remarks-row"><td colSpan="8"><label><span>Remarks</span><textarea value={row.Remarks || ''} onChange={(event) => setTreatmentRows((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, Remarks: event.target.value } : item))} maxLength={300} placeholder="Add treatment remarks" aria-label={`Remarks for treatment ${index + 1}`} /></label></td></tr>
+                        </Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -1769,13 +1927,14 @@ function BillsPage({ listOnly = false }) {
                 <div className="sale-table-scroll">
                   <table className="sale-lines-table item-lines-table">
                     <thead>
-                      <tr><th>Action</th><th>Item Name</th><th>Quantity</th><th>Unit</th><th>Price</th><th>Remarks</th></tr>
+                      <tr><th>Action</th><th>Item Name</th><th>Quantity</th><th>Unit</th><th>Price</th></tr>
                     </thead>
                     <tbody>
                       {itemRows.map((row, index) => {
                         const selectedItem = items.find((item) => String(item.ItemId) === String(row.ItemId));
                         return (
-                          <tr key={`item-${index}`}>
+                          <Fragment key={`item-${index}`}>
+                          <tr>
                             <td><button type="button" className="danger-btn sale-row-remove-btn" onClick={() => setItemRows(itemRows.filter((_, rowIndex) => rowIndex !== index))} aria-label="Remove item" title="Remove item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" /></svg></button></td>
                             <td>
                               <select value={row.ItemId} onChange={(event) => handleItemChange(index, event.target.value)}>
@@ -1786,9 +1945,10 @@ function BillsPage({ listOnly = false }) {
                             </td>
                             <td><input type="number" min="0.001" step="0.001" value={row.Quantity} onChange={(event) => setItemRows(itemRows.map((current, rowIndex) => rowIndex === index ? { ...current, Quantity: event.target.value } : current))} /></td>
                             <td>{selectedItem?.Unit || '—'}</td>
-                            <td>{selectedItem ? `₹${Number(selectedItem.TotalPrice).toFixed(2)}` : '—'}</td>
-                            <td><input value={row.Remarks} onChange={(event) => setItemRows(itemRows.map((current, rowIndex) => rowIndex === index ? { ...current, Remarks: event.target.value } : current))} maxLength={300} placeholder="Remarks" /></td>
+                            <td><input type="number" min="0" step="0.01" value={row.Rate ?? 0} onChange={(event) => setItemRows((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, Rate: event.target.value } : item))} aria-label={`Price for item ${index + 1}`} /></td>
                           </tr>
+                          <tr className="sale-line-remarks-row"><td colSpan="5"><label><span>Remarks</span><textarea value={row.Remarks || ''} onChange={(event) => setItemRows((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, Remarks: event.target.value } : item))} maxLength={300} placeholder="Add item remarks" aria-label={`Remarks for item ${index + 1}`} /></label></td></tr>
+                          </Fragment>
                         );
                       })}
                     </tbody>
@@ -1833,7 +1993,10 @@ function BillsPage({ listOnly = false }) {
           <label><span>Payment mode</span><select value={billFilters.paymentMode} onChange={(event) => setBillFilters({ ...billFilters, paymentMode: event.target.value })}>
             <option value="">All modes</option><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option><option>MIX</option>
           </select></label>
-          <button type="button" className="table-btn" onClick={() => setBillFilters({ fromDate: '', toDate: '', paymentMode: '' })}>Clear filters</button>
+          <label><span>Branch</span><select value={billFilters.branchId} onChange={(event) => setBillFilters({ ...billFilters, branchId: event.target.value })}>
+            <option value="">All branches</option>{branches.map((branch) => <option key={branch.BranchId} value={branch.BranchId}>{branch.BranchName}</option>)}
+          </select></label>
+          <button type="button" className="table-btn" onClick={() => setBillFilters({ fromDate: '', toDate: '', paymentMode: '', branchId: '' })}>Clear filters</button>
         </div>}
         {billListError && <div className="error-box" role="alert">{billListError}</div>}
         <div className="sale-table-scroll">
@@ -1863,7 +2026,7 @@ function BillsPage({ listOnly = false }) {
                 <td>{bill.CustomerMobile}</td>
                 <td>{String(bill.BillDate || '').slice(0, 10)}</td>
                 <td>{bill.BranchName || 'Head Office'}</td>
-                <td>{bill.PaymentDetails || bill.PaymentMode || '—'}</td>
+                <td>{bill.PaymentMode || '—'}</td>
                 <td>{formatINR(bill.NetAmount ?? bill.GrandTotal)}</td>
                 <td>{formatINR(bill.PaidAmount)}</td>
                 <td>{formatINR(Math.max(0, Number(bill.NetAmount ?? bill.GrandTotal ?? 0) - Number(bill.PaidAmount || 0)))}</td>
@@ -1877,6 +2040,13 @@ function BillsPage({ listOnly = false }) {
             ))}
             {!visibleBills.length && <tr><td colSpan="10">No bills match these filters.</td></tr>}
           </tbody>
+          {listOnly && visibleBills.length > 0 && <tfoot><tr>
+            <th colSpan="6">Filtered totals ({visibleBills.length} bills)</th>
+            <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Number(bill.NetAmount ?? bill.GrandTotal ?? 0), 0))}</th>
+            <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Number(bill.PaidAmount || 0), 0))}</th>
+            <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Math.max(0, Number(bill.NetAmount ?? bill.GrandTotal ?? 0) - Number(bill.PaidAmount || 0)), 0))}</th>
+            <th />
+          </tr></tfoot>}
         </table>
         </div>
       </div>
@@ -1930,8 +2100,8 @@ function BillsPage({ listOnly = false }) {
                     <table className="bill-view-table">
                       <thead><tr><th>Description</th><th>HSN</th><th>Staff / Unit</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
                       <tbody>
-                        {viewingBill.Treatments?.map((row, index) => <tr key={`vt-${row.TreatmentId}-${index}`}><td><strong>{row.TreatmentName}</strong><small>Treatment</small></td><td>{row.HSNCode || '—'}</td><td>{row.StaffName || '—'}</td><td>1</td><td>{formatINR(row.Price)}</td><td className="bill-view-amount">{formatINR(row.Price)}</td></tr>)}
-                        {viewingBill.Items?.map((row, index) => <tr key={`vi-${row.ItemId}-${index}`}><td><strong>{row.ItemName}</strong><small>Product</small></td><td>—</td><td>{row.Unit || '—'}</td><td>{row.Quantity}</td><td>{formatINR(row.Rate)}</td><td className="bill-view-amount">{formatINR(row.LineTotal ?? row.Amount)}</td></tr>)}
+                        {viewingBill.Treatments?.map((row, index) => <tr key={`vt-${row.TreatmentId}-${index}`}><td><strong>{row.TreatmentName}</strong><small>Treatment</small>{row.Remarks && <small className="bill-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.StaffName || '—'}</td><td>1</td><td>{formatINR(row.Price)}</td><td className="bill-view-amount">{formatINR(row.Price)}</td></tr>)}
+                        {viewingBill.Items?.map((row, index) => <tr key={`vi-${row.ItemId}-${index}`}><td><strong>{row.ItemName}</strong><small>Product</small>{row.Remarks && <small className="bill-line-remarks">{row.Remarks}</small>}</td><td>—</td><td>{row.Unit || '—'}</td><td>{row.Quantity}</td><td>{formatINR(row.Rate)}</td><td className="bill-view-amount">{formatINR(row.LineTotal ?? row.Amount)}</td></tr>)}
                         {!viewingBill.Treatments?.length && !viewingBill.Items?.length && <tr><td colSpan="6" className="bill-view-empty">No line items found for this bill.</td></tr>}
                       </tbody>
                     </table>
@@ -1951,16 +2121,19 @@ function BillsPage({ listOnly = false }) {
           })()}
         </section>
       </div>}
-      {printBill && <section className="bill-print-sheet">
-        <h1>HairWigHouse</h1><h2>Sale Bill {printBill.BillNumber}</h2><p>{printBill.BranchName} · {String(printBill.BillDate || '').slice(0, 10)}</p>
-        <p><strong>GSTIN:</strong> {printBill.BranchGSTIN || '—'} <strong>State Code:</strong> {printBill.BranchStateCode || '—'}</p>
-        <h3>{printBill.CustomerName}</h3><p>{printBill.CustomerMobile} · {printBill.CustomerAddress}</p>
-        <table><thead><tr><th>Description</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>
-          {printBill.Treatments?.filter((row) => row.IsPrinted).map((row, index) => <tr key={`pt-${index}`}><td>{row.TreatmentName}</td><td>{row.HSNCode || '—'}</td><td>1</td><td>{formatINR(row.Price)}</td><td>{formatINR(row.Price)}</td></tr>)}
-          {printBill.Items?.map((row, index) => <tr key={`pi-${index}`}><td>{row.ItemName}</td><td>{row.Quantity} {row.Unit}</td><td>{formatINR(row.Rate)}</td><td>{formatINR(row.LineTotal)}</td></tr>)}
-        </tbody></table><p><strong>Payment mode:</strong> {printBill.PaymentMode}</p><h2>Total: {formatINR(printBill.NetAmount)}</h2>
-        <section className="bill-print-terms"><h3>Terms &amp; Conditions</h3><ol>{printBill.Terms?.map((term, index) => <li key={term.TermId || term.TermText || index}>{typeof term === 'string' ? term : term.TermText}</li>)}</ol></section>
-      </section>}
+      {printBill && createPortal(<section className="bill-print-sheet">
+        <header className="bill-print-header"><div className="bill-print-logo"><img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTpREHJlB-BFvM1fM4fa40d7bnHSaG12BqNBMLnha022A&s" alt="Hair Wig House logo" onError={(event) => { event.currentTarget.src = '/hair-wig-house-logo.svg'; }} /></div><div className="bill-print-heading"><span>TAX INVOICE</span><h1>Sale Bill</h1><strong>{printBill.BillNumber}</strong></div></header>
+        <div className="bill-print-branch"><div><strong>{printBill.BranchName || 'Hair Wig House'}</strong>{printBill.BranchAddress && <p>{printBill.BranchAddress}</p>}</div><span>{String(printBill.BillDate || '').slice(0, 10)}</span></div>
+        <div className="bill-print-tax"><span><b>GSTIN</b> {printBill.BranchGSTIN || '—'}</span><span><b>State Code</b> {printBill.BranchStateCode || '—'}</span></div>
+        <section className="bill-print-customer"><span className="bill-print-label">BILLED TO</span><h2>{printBill.CustomerName}</h2><p>{printBill.CustomerMobile}</p><p>{printBill.CustomerAddress}</p>{printBill.CustomerEmail && <p>{printBill.CustomerEmail}</p>}</section>
+        <table className="bill-print-table"><thead><tr><th>Description</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>
+          {(printBill.Treatments || printBill.TreatmentItems || printBill.SaleBillTreatments || []).map((row, index) => <tr key={`pt-${index}`}><td>{row.TreatmentName || row.Description || 'Treatment'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity ?? 1}</td><td>{formatINR(row.Price ?? row.Rate ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? row.Price ?? row.Rate ?? 0)}</td></tr>)}
+          {(printBill.Items || printBill.BillItems || printBill.SaleBillItems || []).map((row, index) => <tr key={`pi-${index}`}><td>{row.ItemName || row.Description || 'Item'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity} {row.Unit}</td><td>{formatINR(row.Rate ?? row.Price ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? 0)}</td></tr>)}
+        </tbody></table>
+        <div className="bill-print-summary"><div className="bill-print-payment"><span className="bill-print-label">PAYMENT METHOD</span><strong>{printBill.PaymentMode || '—'}</strong></div><div className="bill-print-total"><span>Invoice total</span><strong>{formatINR(printBill.NetAmount)}</strong></div></div>
+        {printBill.Terms?.length > 0 && <section className="bill-print-terms"><h3>Terms &amp; Conditions</h3><ol>{printBill.Terms.map((term, index) => <li key={term.TermId || term.TermText || index}>{typeof term === 'string' ? term : term.TermText}</li>)}</ol></section>}
+        <footer className="bill-print-footer"><span>Thank you for choosing Hair Wig House</span><span>We appreciate your business</span></footer>
+      </section>, document.body)}
     </div>
   );
 }
@@ -2050,6 +2223,12 @@ function PaymentsPage() {
             ))}
             {!visiblePayments.length && <tr><td colSpan="10">No payments match these filters.</td></tr>}
           </tbody>
+          <tfoot><tr>
+            <th colSpan="6">Filtered payment total ({visiblePayments.length} payments)</th>
+            <th>{formatINR(visiblePayments.reduce((sum, payment) => sum + Number(payment.Amount || 0), 0))}</th>
+            <th colSpan="2" />
+            <th />
+          </tr></tfoot>
         </table>
       </div>
       {viewingPayment && <div className="modal-backdrop" role="presentation" onClick={() => setViewingPayment(null)}>
