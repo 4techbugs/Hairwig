@@ -171,6 +171,7 @@ const mockData = {
 const ROLE_MODULE_KEYS = mockData.permissions.SuperAdmin.map((permission) => permission.module);
 
 let sqlPool = null;
+let billHsnSchemaReady = false;
 
 async function connectDatabase() {
   if (useMockData) {
@@ -179,6 +180,15 @@ async function connectDatabase() {
 
   if (!sqlPool) {
     sqlPool = await sql.connect(dbConfig);
+  }
+  if (!billHsnSchemaReady) {
+    await sqlPool.request().query(`
+      IF COL_LENGTH(N'dbo.Items', N'HSNCode') IS NULL
+        ALTER TABLE dbo.Items ADD HSNCode NVARCHAR(20) NOT NULL CONSTRAINT DF_Items_HSNCode DEFAULT N'';
+      IF COL_LENGTH(N'dbo.SaleBillItems', N'HSNCode') IS NULL
+        ALTER TABLE dbo.SaleBillItems ADD HSNCode NVARCHAR(20) NOT NULL CONSTRAINT DF_SaleBillItems_HSNCode DEFAULT N'';
+    `);
+    billHsnSchemaReady = true;
   }
   return sqlPool;
 }
@@ -506,6 +516,7 @@ const masterDefinitions = [
       { name: 'Brand', type: sql.NVarChar(120), required: true, maxLength: 120 },
       { name: 'GroupName', type: sql.NVarChar(120), required: true, maxLength: 120 },
       { name: 'Unit', type: sql.NVarChar(30), required: true, maxLength: 30 },
+      { name: 'HSNCode', type: sql.NVarChar(20), maxLength: 20 },
       { name: 'TotalPrice', type: sql.Decimal(18, 2), required: true, numeric: true },
       { name: 'OpeningStock', type: sql.Decimal(18, 3), required: true, numeric: true },
       { name: 'TaxRate', type: sql.Decimal(5, 2), required: true, numeric: true, max: 100 },
@@ -2206,7 +2217,7 @@ app.get('/api/bills', authRequired, async (req, res) => {
       .query(`
       SELECT b.BillId AS SaleBillId, b.BranchId, b.BillNumber, b.CustomerName, b.CustomerMobile,
              b.CustomerAddress, b.CustomerEmail, b.NextServiceDate, b.BillDate,
-             b.GrandTotal AS NetAmount, b.PaymentMode, b.Status, br.BranchName,
+             b.GrandTotal AS NetAmount, b.CGST, b.SGST, b.IGST, b.PaymentMode, b.Status, br.BranchName,
              COALESCE(NULLIF(lp.PaymentDetails, N''), b.PaymentMode) AS PaymentDetails,
              COALESCE(p.PaidAmount, 0) AS PaidAmount, COALESCE(p.PaymentCount, 0) AS PaymentCount
       FROM dbo.SaleBills AS b
@@ -2314,7 +2325,7 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
         ...row,
         HSNCode: row.HSNCode || mockData.treatments.find((treatment) => String(treatment.TreatmentId) === String(row.TreatmentId))?.HSNCode || '',
       })),
-      Items: bill.Items || [],
+      Items: (bill.Items || []).map((row) => ({ ...row, HSNCode: row.HSNCode || mockData.items.find((item) => String(item.ItemId) === String(row.ItemId))?.HSNCode || '' })),
       Payments: payments,
       Terms: terms,
     });
@@ -2331,7 +2342,7 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
                b.BillDate, b.CustomerName, b.CustomerMobile, b.CustomerAddress,
                b.CustomerEmail, b.CustomerGSTNumber, b.NextServiceDate, b.PreviousBalance, b.PaymentMode,
                b.Subtotal, b.DiscountTotal, b.TaxableAmount, b.CGST, b.SGST, b.IGST,
-               b.GrandTotal AS NetAmount, b.Status
+               b.GrandTotal AS NetAmount, (b.CGST + b.SGST + b.IGST) AS GSTAmount, b.Status
         FROM dbo.SaleBills b
         INNER JOIN dbo.Branches br ON br.BranchId = b.BranchId
         WHERE b.BillId = @BillId AND b.Status <> N'VOID'
@@ -2343,7 +2354,7 @@ app.get('/api/bills/:id', authRequired, async (req, res) => {
       pool.request().input('BillId', sql.UniqueIdentifier, billId)
         .query('SELECT TreatmentId, TreatmentName, HSNCode, StaffName, Remarks, TaxRate, GSTAmount, Price, IsPrinted FROM dbo.SaleBillTreatments WHERE BillId = @BillId ORDER BY SrNo'),
       pool.request().input('BillId', sql.UniqueIdentifier, billId)
-        .query('SELECT ItemId, ItemName, Description AS Remarks, Quantity, Unit, Rate, TaxPercent AS TaxRate, TaxAmount, LineTotal FROM dbo.SaleBillItems WHERE BillId = @BillId ORDER BY SrNo'),
+        .query('SELECT ItemId, ItemName, HSNCode, Description AS Remarks, Quantity, Unit, Rate, TaxPercent AS TaxRate, TaxAmount, LineTotal FROM dbo.SaleBillItems WHERE BillId = @BillId ORDER BY SrNo'),
       pool.request().input('BillId', sql.UniqueIdentifier, billId)
         .query(`
           DECLARE @BillColumn sysname = CASE
@@ -2404,7 +2415,7 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
   const isGuid = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
   const isValidId = (value) => (useMockData ? Boolean(String(value || '').trim()) : isGuid(value));
   const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
-  const inclusiveTax = (amount, rate) => (rate > 0 ? roundMoney(amount * rate / (100 + rate)) : 0);
+  const inclusiveTax = (amount, rate) => (rate > 0 ? roundMoney(amount * rate / 100) : 0);
   if (!useMockData && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(billId)) {
     return res.status(400).json({ message: 'Invalid bill ID.' });
   }
@@ -2444,7 +2455,12 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
       const masterTreatment = mockData.treatments.find((item) => String(item.TreatmentId) === String(row.TreatmentId));
       return { ...row, TreatmentName: row.TreatmentName || masterTreatment?.TreatmentName || '', HSNCode: row.HSNCode || masterTreatment?.HSNCode || '', Price: Number(row.Price), GSTAmount: Number(row.GSTAmount) };
     });
-    const items = itemInputs.map((row) => ({ ...row, ItemName: row.ItemName || mockData.items.find((item) => String(item.ItemId) === String(row.ItemId))?.ItemName || '', Quantity: Number(row.Quantity), Rate: Number(row.Rate), LineTotal: roundMoney(Number(row.Quantity) * Number(row.Rate)) }));
+    const items = itemInputs.map((row) => {
+      const masterItem = mockData.items.find((item) => String(item.ItemId) === String(row.ItemId));
+      const lineTotal = roundMoney(Number(row.Quantity) * Number(row.Rate));
+      const taxRate = Number(masterItem?.TaxRate || 0);
+      return { ...row, ItemName: row.ItemName || masterItem?.ItemName || '', HSNCode: row.HSNCode || masterItem?.HSNCode || '', TaxRate: taxRate, TaxAmount: inclusiveTax(lineTotal, taxRate), Quantity: Number(row.Quantity), Rate: Number(row.Rate), LineTotal: lineTotal };
+    });
     const total = roundMoney(treatments.reduce((sum, row) => sum + row.Price, 0)
       + items.reduce((sum, row) => sum + row.LineTotal, 0) + Number(bill.PreviousBalance || 0));
     const paid = paymentInputs.reduce((sum, row) => sum + Number(row.Amount), 0);
@@ -2464,7 +2480,7 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
       Notes: 'Payment recorded with bill update',
     }));
     const clientId = syncMockBillClient({ customerName, customerMobile, customerAddress, customerEmail });
-    Object.assign(bill, { ClientId: clientId, CustomerName: customerName, CustomerMobile: customerMobile, CustomerAddress: customerAddress, CustomerEmail: customerEmail, BillDate: billDate, NextServiceDate: nextServiceDate, PaymentMode: paymentMode, Treatments: treatments, Items: items, NetAmount: total, GrandTotal: total });
+    Object.assign(bill, { ClientId: clientId, CustomerName: customerName, CustomerMobile: customerMobile, CustomerAddress: customerAddress, CustomerEmail: customerEmail, BillDate: billDate, NextServiceDate: nextServiceDate, PaymentMode: paymentMode, Treatments: treatments, Items: items, GSTAmount: treatments.reduce((sum, row) => sum + Number(row.GSTAmount || 0), 0) + items.reduce((sum, row) => sum + Number(row.TaxAmount || 0), 0), NetAmount: total, GrandTotal: total });
     return res.json(bill);
   }
   let transaction;
@@ -2498,7 +2514,7 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
     const items = [];
     for (const row of itemInputs) {
       const selectedResult = await transaction.request().input('ItemId', sql.UniqueIdentifier, String(row.ItemId).trim())
-        .query('SELECT ItemId, ItemName, Unit, TaxRate, TotalPrice FROM dbo.Items WHERE ItemId = @ItemId AND IsActive = 1');
+        .query('SELECT ItemId, ItemName, HSNCode, Unit, TaxRate, TotalPrice FROM dbo.Items WHERE ItemId = @ItemId AND IsActive = 1');
       const selected = selectedResult.recordset[0];
       if (!selected) { await transaction.rollback(); transactionStarted = false; return res.status(400).json({ message: 'A selected item does not exist or is inactive.' }); }
       const quantity = Number(row.Quantity);
@@ -2506,7 +2522,7 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
       const lineTotal = roundMoney(rate * quantity);
       const taxRate = Number(selected.TaxRate);
       const taxAmount = inclusiveTax(lineTotal, taxRate);
-      items.push({ ItemId: selected.ItemId, ItemName: selected.ItemName, Unit: selected.Unit, Quantity: quantity, Remarks: String(row.Remarks || '').trim(), Rate: rate, TaxRate: taxRate, TaxAmount: taxAmount, LineTotal: lineTotal, Amount: roundMoney(lineTotal - taxAmount) });
+      items.push({ ItemId: selected.ItemId, ItemName: selected.ItemName, HSNCode: selected.HSNCode || '', Unit: selected.Unit, Quantity: quantity, Remarks: String(row.Remarks || '').trim(), Rate: rate, TaxRate: taxRate, TaxAmount: taxAmount, LineTotal: lineTotal, Amount: roundMoney(lineTotal - taxAmount) });
     }
     const serviceGross = roundMoney(treatments.reduce((sum, row) => sum + row.Price, 0)
       + items.reduce((sum, row) => sum + row.LineTotal, 0));
@@ -2623,7 +2639,8 @@ app.put('/api/bills/:id', authRequired, async (req, res) => {
         .input('Discount', sql.Decimal(18, 2), 0).input('TaxPercent', sql.Decimal(5, 2), row.TaxRate)
         .input('TaxAmount', sql.Decimal(18, 2), row.TaxAmount).input('Amount', sql.Decimal(18, 2), row.Amount)
         .input('LineTotal', sql.Decimal(18, 2), row.LineTotal)
-        .query(`INSERT INTO dbo.SaleBillItems (BillId, SrNo, ItemId, ItemName, Description, Quantity, Unit, Rate, Discount, TaxPercent, TaxAmount, Amount, LineTotal) VALUES (@BillId, @SrNo, @ItemId, @ItemName, @Description, @Quantity, @Unit, @Rate, @Discount, @TaxPercent, @TaxAmount, @Amount, @LineTotal)`);
+        .input('HSNCode', sql.NVarChar(20), row.HSNCode)
+        .query(`INSERT INTO dbo.SaleBillItems (BillId, SrNo, ItemId, ItemName, HSNCode, Description, Quantity, Unit, Rate, Discount, TaxPercent, TaxAmount, Amount, LineTotal) VALUES (@BillId, @SrNo, @ItemId, @ItemName, @HSNCode, @Description, @Quantity, @Unit, @Rate, @Discount, @TaxPercent, @TaxAmount, @Amount, @LineTotal)`);
     }
     await transaction.commit();
     transactionStarted = false;
@@ -2696,7 +2713,8 @@ app.post('/api/bills', authRequired, async (req, res) => {
   const isGuid = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
   const isValidId = (value) => (useMockData ? Boolean(String(value || '').trim()) : isGuid(value));
   const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
-  const inclusiveTax = (amount, rate) => (rate > 0 ? roundMoney(amount * rate / (100 + rate)) : 0);
+  const inclusiveTax = (amount, rate) => (rate > 0 ? roundMoney(amount * rate / 100) : 0);
+  const requestedDiscount = Math.max(0, Number(req.body?.DiscountTotal || 0));
 
   if (!isValidId(branchId) || !isValidId(String(req.user.userId || ''))) {
     return res.status(400).json({ message: 'Select a valid branch and sign in with a valid user account.' });
@@ -2744,8 +2762,9 @@ app.post('/api/bills', authRequired, async (req, res) => {
     }
     const mockClient = mockData.clients.find((client) => normalizeContactNo(client.ContactNo) === normalizeContactNo(customerMobile));
     const previousBalance = mockClient ? getMockClientOutstanding(mockClient.ClientId) : 0;
-    const mockBillTotal = treatmentInputs.reduce((sum, row) => sum + Number(row.Price || 0), 0)
+    const mockSubtotal = treatmentInputs.reduce((sum, row) => sum + Number(row.Price || 0), 0)
       + itemInputs.reduce((sum, row) => sum + Number(row.Rate || 0) * Number(row.Quantity || 0), 0);
+    const mockBillTotal = Math.max(0, mockSubtotal - Math.min(mockSubtotal, requestedDiscount));
     const mockTotalWithBalance = Math.round((mockBillTotal + previousBalance + Number.EPSILON) * 100) / 100;
     if (paymentInputs.reduce((sum, row) => sum + Number(row.Amount), 0) > mockTotalWithBalance + 0.01) {
       return res.status(400).json({ message: 'Payment amounts cannot exceed the bill total.' });
@@ -2767,10 +2786,19 @@ app.post('/api/bills', authRequired, async (req, res) => {
         const masterTreatment = mockData.treatments.find((treatment) => String(treatment.TreatmentId) === String(row.TreatmentId));
         return { ...row, TreatmentName: masterTreatment?.TreatmentName || '', HSNCode: masterTreatment?.HSNCode || '', TaxRate: Number(masterTreatment?.TaxRate || 0) };
       }),
+      Items: itemInputs.map((row) => {
+        const masterItem = mockData.items.find((entry) => String(entry.ItemId) === String(row.ItemId));
+        return { ...row, ItemName: masterItem?.ItemName || '', HSNCode: masterItem?.HSNCode || '', Unit: masterItem?.Unit || '', TaxRate: Number(masterItem?.TaxRate || 0), TaxAmount: inclusiveTax(Number(row.Rate || 0) * Number(row.Quantity || 0), Number(masterItem?.TaxRate || 0)) };
+      }),
       ClientId: clientId,
       PreviousBalance: previousBalance,
       NetAmount: mockTotalWithBalance,
       GrandTotal: mockTotalWithBalance,
+      GSTAmount: treatmentInputs.reduce((sum, row) => sum + Number(row.GSTAmount || 0), 0)
+        + itemInputs.reduce((sum, row) => {
+          const masterItem = mockData.items.find((entry) => String(entry.ItemId) === String(row.ItemId));
+          return sum + inclusiveTax(Number(row.Rate || 0) * Number(row.Quantity || 0), Number(masterItem?.TaxRate || 0));
+        }, 0),
       BillDate: billDate,
     };
     mockData.bills.unshift(item);
@@ -2852,7 +2880,7 @@ app.post('/api/bills', authRequired, async (req, res) => {
       const selectedResult = await transaction.request()
         .input('ItemId', sql.UniqueIdentifier, String(row.ItemId).trim())
         .query(`
-          SELECT ItemId, ItemName, Unit, TaxRate, TotalPrice
+          SELECT ItemId, ItemName, HSNCode, Unit, TaxRate, TotalPrice
           FROM dbo.Items
           WHERE ItemId = @ItemId AND IsActive = 1
         `);
@@ -2870,6 +2898,7 @@ app.post('/api/bills', authRequired, async (req, res) => {
       items.push({
         ItemId: selected.ItemId,
         ItemName: selected.ItemName,
+        HSNCode: selected.HSNCode || '',
         Unit: selected.Unit,
         Quantity: quantity,
         Remarks: String(row.Remarks || '').trim(),
@@ -2883,11 +2912,14 @@ app.post('/api/bills', authRequired, async (req, res) => {
 
     const treatmentGross = treatments.reduce((total, row) => total + row.Price, 0);
     const itemGross = items.reduce((total, row) => total + row.LineTotal, 0);
-    const totalGross = roundMoney(treatmentGross + itemGross);
-    const totalTax = roundMoney(
+    const subtotalGross = roundMoney(treatmentGross + itemGross);
+    const appliedDiscount = roundMoney(Math.min(subtotalGross, requestedDiscount));
+    const totalGross = roundMoney(subtotalGross - appliedDiscount);
+    const rawTax = roundMoney(
       treatments.reduce((total, row) => total + row.GSTAmount, 0)
       + items.reduce((total, row) => total + row.TaxAmount, 0),
     );
+    const totalTax = subtotalGross > 0 ? roundMoney(rawTax * totalGross / subtotalGross) : 0;
     const taxableAmount = roundMoney(totalGross - totalTax);
     const cgst = outerState ? 0 : roundMoney(totalTax / 2);
     const sgst = outerState ? 0 : roundMoney(totalTax - cgst);
@@ -2963,7 +2995,7 @@ app.post('/api/bills', authRequired, async (req, res) => {
       .input('OuterState', sql.Bit, outerState)
       .input('PaymentMode', sql.NVarChar(30), paymentMode)
       .input('Subtotal', sql.Decimal(18, 2), taxableAmount)
-      .input('DiscountTotal', sql.Decimal(18, 2), 0)
+      .input('DiscountTotal', sql.Decimal(18, 2), appliedDiscount)
       .input('TaxableAmount', sql.Decimal(18, 2), taxableAmount)
       .input('CGST', sql.Decimal(18, 2), cgst)
       .input('SGST', sql.Decimal(18, 2), sgst)
@@ -3060,6 +3092,7 @@ app.post('/api/bills', authRequired, async (req, res) => {
         .input('SrNo', sql.Int, index + 1)
         .input('ItemId', sql.UniqueIdentifier, row.ItemId)
         .input('ItemName', sql.NVarChar(160), row.ItemName)
+        .input('HSNCode', sql.NVarChar(20), row.HSNCode)
         .input('Description', sql.NVarChar(300), row.Remarks)
         .input('Quantity', sql.Decimal(18, 3), row.Quantity)
         .input('Unit', sql.NVarChar(30), row.Unit)
@@ -3071,9 +3104,9 @@ app.post('/api/bills', authRequired, async (req, res) => {
         .input('LineTotal', sql.Decimal(18, 2), row.LineTotal)
         .query(`
           INSERT INTO dbo.SaleBillItems
-            (BillId, SrNo, ItemId, ItemName, Description, Quantity, Unit, Rate, Discount, TaxPercent, TaxAmount, Amount, LineTotal)
+            (BillId, SrNo, ItemId, ItemName, HSNCode, Description, Quantity, Unit, Rate, Discount, TaxPercent, TaxAmount, Amount, LineTotal)
           VALUES
-            (@BillId, @SrNo, @ItemId, @ItemName, @Description, @Quantity, @Unit, @Rate, @Discount, @TaxPercent, @TaxAmount, @Amount, @LineTotal)
+            (@BillId, @SrNo, @ItemId, @ItemName, @HSNCode, @Description, @Quantity, @Unit, @Rate, @Discount, @TaxPercent, @TaxAmount, @Amount, @LineTotal)
         `);
     }
 

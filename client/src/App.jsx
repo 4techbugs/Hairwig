@@ -775,12 +775,13 @@ function BranchesPage() {
         </section>
       </div>}
       {printBill && createPortal(<section className="bill-print-sheet">
-        <h1>HairWigHouse</h1><h2>Sale Bill {printBill.BillNumber}</h2><p>{printBill.BranchName} · {String(printBill.BillDate || '').slice(0, 10)}</p>
+        <h1>HairWigHouse</h1><h2>B2C · Sale Bill</h2><p>{printBill.BranchName} · {String(printBill.BillDate || '').slice(0, 10)}</p>
+        <p><strong>Bill No:</strong> {String(printBill.BillNumber || '').replace(/^[^-]+-/, '')}</p>
         <h3>{printBill.CustomerName}</h3><p>{printBill.CustomerMobile} · {printBill.CustomerAddress}</p>
         <table><thead><tr><th>Description</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>
           {(printBill.Treatments || printBill.TreatmentItems || printBill.SaleBillTreatments || []).map((row, index) => <tr key={`pt-${index}`}><td>{row.TreatmentName || row.Description || 'Treatment'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity ?? 1}</td><td>{formatINR(row.Price ?? row.Rate ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? row.Price ?? row.Rate ?? 0)}</td></tr>)}
           {(printBill.Items || printBill.BillItems || printBill.SaleBillItems || []).map((row, index) => <tr key={`pi-${index}`}><td>{row.ItemName || row.Description || 'Item'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity} {row.Unit}</td><td>{formatINR(row.Rate ?? row.Price ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? 0)}</td></tr>)}
-        </tbody></table><p><strong>Payment mode:</strong> {printBill.PaymentMode}</p><h2>Total: {formatINR(printBill.NetAmount)}</h2>
+        </tbody></table><p><strong>Payment mode:</strong> {printBill.PaymentMode}</p><p><strong>GST amount:</strong> {formatINR(printBill.GSTAmount || 0)}</p><p><strong>Discount:</strong> {formatINR(printBill.DiscountTotal || 0)}</p><h2>Total: {formatINR(printBill.NetAmount)}</h2>
         <section className="bill-print-terms"><h3>Terms &amp; Conditions</h3><ol>{printBill.Terms?.map((term, index) => <li key={term.TermId || term.TermText || index}>{typeof term === 'string' ? term : term.TermText}</li>)}</ol></section>
       </section>}
       */}
@@ -914,6 +915,7 @@ const itemMasterConfig = {
       optionValue: 'GroupName',
       optionLabel: 'GroupName',
     },
+    { name: 'HSNCode', label: 'HSN Code', maxLength: 20 },
     { name: 'TotalPrice', label: 'Total Price (including GST)', type: 'number', required: true, min: 0, step: '0.01' },
     { name: 'OpeningStock', label: 'Opening Stock', type: 'number', required: true, min: 0, step: '0.001' },
     { name: 'TaxRate', label: 'Tax Rate (%)', type: 'number', required: true, min: 0, step: '0.01' },
@@ -923,6 +925,7 @@ const itemMasterConfig = {
     { key: 'Brand', label: 'Brand' },
     { key: 'GroupName', label: 'Group' },
     { key: 'Unit', label: 'Unit' },
+    { key: 'HSNCode', label: 'HSN Code' },
     { key: 'OpeningStock', label: 'Opening Stock' },
     { key: 'TotalPrice', label: 'Total Price', currency: true },
   ],
@@ -1335,6 +1338,7 @@ function UsersPage() {
 
 function BillsPage({ listOnly = false }) {
   const { auth, hasAccess } = useAuth();
+  const canPrintBills = ['SUPER_ADMIN', 'BRANCH_ADMIN'].includes(getAuthRoleCode(auth.user));
   const location = useLocation();
   const navigate = useNavigate();
   const [bills, setBills] = useState([]);
@@ -1344,6 +1348,7 @@ function BillsPage({ listOnly = false }) {
   const [form, setForm] = useState({ ...emptyBill, BranchId: auth.user?.BranchId || '' });
   const [treatmentRows, setTreatmentRows] = useState([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }]);
   const [itemRows, setItemRows] = useState([{ ItemId: '', Quantity: 1, Rate: '', Remarks: '' }]);
+  const [billDiscount, setBillDiscount] = useState('0');
   const [paymentRows, setPaymentRows] = useState([{ PaymentMode: 'Cash', Amount: '' }]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -1360,7 +1365,6 @@ function BillsPage({ listOnly = false }) {
   const [previousBalance, setPreviousBalance] = useState(0);
   const autofilledClientRef = useRef(null);
   const previousGrandTotalRef = useRef(0);
-  const selectedBranch = branches.find((branch) => String(branch.BranchId) === String(form.BranchId));
 
   const loadBills = useCallback(async () => {
     try {
@@ -1546,9 +1550,7 @@ function BillsPage({ listOnly = false }) {
   };
 
   const treatmentTotal = treatmentRows.reduce((total, row) => total + Number(row.Price || 0), 0);
-  const treatmentTax = treatmentRows.reduce((total, row) => (
-    total + Number(row.GSTAmount || 0)
-  ), 0);
+  const treatmentTax = treatmentRows.reduce((total, row) => total + calculateInclusiveTax(Number(row.Price || 0), Number(row.TaxRate || 0)), 0);
   const itemTotal = itemRows.reduce((total, row) => {
     const item = items.find((option) => String(option.ItemId) === String(row.ItemId));
     return total + (row.ItemId ? Number(row.Rate ?? item?.TotalPrice ?? 0) * Number(row.Quantity || 0) : 0);
@@ -1559,8 +1561,11 @@ function BillsPage({ listOnly = false }) {
       ? calculateInclusiveTax(Number(row.Rate ?? item?.TotalPrice ?? 0) * Number(row.Quantity || 0), Number(row.TaxRate ?? item?.TaxRate ?? 0))
       : 0);
   }, 0);
-  const grossTotal = treatmentTotal + itemTotal;
-  const gstTotal = treatmentTax + itemTax;
+  const grossBeforeDiscount = treatmentTotal + itemTotal;
+  const discountTotal = Math.min(grossBeforeDiscount, Number(billDiscount || 0));
+  const grossTotal = grossBeforeDiscount - discountTotal;
+  const gstBeforeDiscount = treatmentTax + itemTax;
+  const gstTotal = grossBeforeDiscount > 0 ? gstBeforeDiscount * grossTotal / grossBeforeDiscount : 0;
   const grandTotal = grossTotal + previousBalance;
   const paidTotal = paymentRows.reduce((total, row) => total + Number(row.Amount || 0), 0);
   const balanceDue = Math.max(0, grandTotal - paidTotal);
@@ -1597,7 +1602,7 @@ function BillsPage({ listOnly = false }) {
   const handleItemChange = (index, itemId) => {
     const selected = items.find((item) => String(item.ItemId) === itemId);
     setItemRows((current) => current.map((row, rowIndex) => (
-      rowIndex === index ? { ...row, ItemId: itemId, Rate: selected?.TotalPrice ?? '' } : row
+      rowIndex === index ? { ...row, ItemId: itemId, Rate: selected?.TotalPrice ?? '', HSNCode: selected?.HSNCode || '' } : row
     )));
   };
 
@@ -1609,7 +1614,7 @@ function BillsPage({ listOnly = false }) {
     const normalizedPayments = paymentRows
       .map((row, index) => ({
         PaymentMode: row.PaymentMode,
-        Amount: Number(row.Amount || (!editingBill && index === 0 && paymentRows.length === 1 ? grandTotal : 0)),
+        Amount: Number(row.Amount || (!editingBill && index === 0 && paymentRows.length === 1 && !row.Touched ? grandTotal : 0)),
       }))
       .filter((row) => row.Amount > 0);
     if (normalizedPayments.reduce((sum, row) => sum + row.Amount, 0) > grandTotal + 0.01) {
@@ -1630,10 +1635,12 @@ function BillsPage({ listOnly = false }) {
         GSTAmount: Number(GSTAmount),
         Remarks: String(Remarks || '').trim(),
       })),
-      Items: itemRows.filter((row) => row.ItemId).map(({ ItemId, Quantity, Rate, Remarks }) => ({
+      DiscountTotal: discountTotal,
+      Items: itemRows.filter((row) => row.ItemId).map(({ ItemId, Quantity, Rate, Remarks, Discount }) => ({
         ItemId,
         Quantity: Number(Quantity),
         Rate: Number(Rate || 0),
+        Discount: Number(Discount || 0),
         Remarks,
       })),
     };
@@ -1649,6 +1656,7 @@ function BillsPage({ listOnly = false }) {
       autofilledClientRef.current = null;
       setClientLookupStatus({ type: '', message: '' });
       setForm({ ...emptyBill, BranchId: form.BranchId });
+      setBillDiscount('0');
       setTreatmentRows([{ TreatmentId: '', StaffName: '', TaxRate: 0, GSTAmount: 0, Price: 0, Remarks: '', IsPrinted: false }]);
       setItemRows([{ ItemId: '', Quantity: 1, Rate: '', Remarks: '' }]);
       setPaymentRows([{ PaymentMode: 'Cash', Amount: '' }]);
@@ -1705,6 +1713,7 @@ function BillsPage({ listOnly = false }) {
       ? bill.Items.map((row) => ({
         ItemId: String(row.ItemId),
         ItemName: row.ItemName || '',
+        HSNCode: row.HSNCode || '',
         Unit: row.Unit || '',
         TaxRate: Number(row.TaxRate || 0),
         Quantity: Number(row.Quantity || 1),
@@ -1818,10 +1827,6 @@ function BillsPage({ listOnly = false }) {
                     </label>
                   )}
                   <label>
-                    <span>State Code</span>
-                    <input value={selectedBranch?.StateCode || ''} readOnly placeholder="Select a branch" />
-                  </label>
-                  <label>
                     <span>Contact No</span>
                     <input value={form.CustomerMobile} onChange={(event) => handleClientContactChange(event.target.value)} required maxLength={30} />
                     {clientLookupStatus.message && (
@@ -1927,7 +1932,7 @@ function BillsPage({ listOnly = false }) {
                 <div className="sale-table-scroll">
                   <table className="sale-lines-table item-lines-table">
                     <thead>
-                      <tr><th>Action</th><th>Item Name</th><th>Quantity</th><th>Unit</th><th>Price</th></tr>
+                      <tr><th>Action</th><th>Item Name</th><th>HSN Code</th><th>Quantity</th><th>Unit</th><th>Price</th></tr>
                     </thead>
                     <tbody>
                       {itemRows.map((row, index) => {
@@ -1943,11 +1948,12 @@ function BillsPage({ listOnly = false }) {
                                 {items.map((item) => <option key={item.ItemId} value={item.ItemId}>{item.ItemName}</option>)}
                               </select>
                             </td>
+                            <td>{row.HSNCode || selectedItem?.HSNCode || '—'}</td>
                             <td><input type="number" min="0.001" step="0.001" value={row.Quantity} onChange={(event) => setItemRows(itemRows.map((current, rowIndex) => rowIndex === index ? { ...current, Quantity: event.target.value } : current))} /></td>
                             <td>{selectedItem?.Unit || '—'}</td>
                             <td><input type="number" min="0" step="0.01" value={row.Rate ?? 0} onChange={(event) => setItemRows((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, Rate: event.target.value } : item))} aria-label={`Price for item ${index + 1}`} /></td>
                           </tr>
-                          <tr className="sale-line-remarks-row"><td colSpan="5"><label><span>Remarks</span><textarea value={row.Remarks || ''} onChange={(event) => setItemRows((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, Remarks: event.target.value } : item))} maxLength={300} placeholder="Add item remarks" aria-label={`Remarks for item ${index + 1}`} /></label></td></tr>
+                          <tr className="sale-line-remarks-row"><td colSpan="6"><label><span>Remarks</span><textarea value={row.Remarks || ''} onChange={(event) => setItemRows((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, Remarks: event.target.value } : item))} maxLength="300" placeholder="Add item remarks" aria-label={`Remarks for item ${index + 1}`} /></label></td></tr>
                           </Fragment>
                         );
                       })}
@@ -1962,7 +1968,9 @@ function BillsPage({ listOnly = false }) {
               {previousBalance > 0 && <div><span>Previous balance</span><strong>{formatINR(previousBalance)}</strong></div>}
               <div><span>Treatments</span><strong>₹{treatmentTotal.toFixed(2)}</strong></div>
               <div><span>Row Items</span><strong>₹{itemTotal.toFixed(2)}</strong></div>
-              <div><span>GST included</span><strong>₹{gstTotal.toFixed(2)}</strong></div>
+              <div><span>GST amount</span><strong>₹{gstTotal.toFixed(2)}</strong></div>
+              <label><span>Bill discount (₹)</span><input type="number" min="0" max={grossBeforeDiscount} step="0.01" value={billDiscount} onChange={(event) => setBillDiscount(event.target.value)} /></label>
+              <div><span>Discount</span><strong>−{formatINR(discountTotal)}</strong></div>
               <div className="sale-grand-total"><span>Total Amount</span><strong>₹{grandTotal.toFixed(2)}</strong></div>
               <div className="payment-breakdown">
                 <div className="sale-section-heading"><h3>Payment options</h3><button type="button" className="table-btn" disabled={paymentRows.length >= 3} onClick={() => setPaymentRows((rows) => [...rows, { PaymentMode: 'UPI', Amount: '' }])}>Add method</button></div>
@@ -1970,11 +1978,11 @@ function BillsPage({ listOnly = false }) {
                   <select aria-label={`Payment method ${index + 1}`} value={row.PaymentMode} onChange={(event) => setPaymentRows((rows) => rows.map((item, rowIndex) => rowIndex === index ? { ...item, PaymentMode: event.target.value } : item))}>
                     <option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Online">Online</option><option value="Card">Card</option><option value="Bank Transfer">Bank Transfer</option>
                   </select>
-                  <input aria-label={`Amount by ${row.PaymentMode}`} type="number" min="0" max={grandTotal} step="0.01" placeholder="Amount" value={row.Amount || (!editingBill && paymentRows.length === 1 && index === 0 ? grandTotal : '')} onChange={(event) => setPaymentRows((rows) => rows.map((item, rowIndex) => rowIndex === index ? { ...item, Amount: event.target.value } : item))} />
+                  <input aria-label={`Amount by ${row.PaymentMode}`} type="number" min="0" max={grandTotal} step="0.01" placeholder="Amount" value={row.Amount || (!editingBill && paymentRows.length === 1 && index === 0 && !row.Touched ? grandTotal : '')} onChange={(event) => setPaymentRows((rows) => rows.map((item, rowIndex) => rowIndex === index ? { ...item, Amount: event.target.value, Touched: true } : item))} />
                   {paymentRows.length > 1 && <button type="button" className="danger-btn" aria-label="Remove payment method" onClick={() => setPaymentRows((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}>×</button>}
                 </div>)}
-                <div><span>Paid</span><strong>₹{(!editingBill && !paidTotal && paymentRows.length === 1 ? grandTotal : paidTotal).toFixed(2)}</strong></div>
-                <div><span>Balance due</span><strong>₹{Math.max(0, balanceDue - (!editingBill && paymentRows.length === 1 && !paymentRows[0].Amount ? grandTotal : 0)).toFixed(2)}</strong></div>
+                <div><span>Paid</span><strong>₹{(!editingBill && !paidTotal && paymentRows.length === 1 && !paymentRows[0].Touched ? grandTotal : paidTotal).toFixed(2)}</strong></div>
+                <div><span>Balance due</span><strong>₹{Math.max(0, balanceDue - (!editingBill && paymentRows.length === 1 && !paymentRows[0].Touched ? grandTotal : 0)).toFixed(2)}</strong></div>
               </div>
               <button type="submit" className="primary-btn" disabled={saving || !form.BranchId}>
                 {saving ? (editingBill ? 'Updating Bill...' : 'Saving Sale...') : (editingBill ? 'Update Bill' : 'Save Sale')}
@@ -2003,7 +2011,7 @@ function BillsPage({ listOnly = false }) {
         <table>
           <thead>
             <tr>
-              <th>Bill Number</th><th>Client</th><th>Mobile</th><th>Date</th><th>Branch</th><th>Payment details</th><th>Total</th><th>Paid</th><th>Balance</th><th>Actions</th>
+              <th>Bill Number</th><th>Client</th><th>Mobile</th><th>Date</th><th>Branch</th><th>Payment details</th><th>GST</th><th>Total</th><th>Paid</th><th>Balance</th><th>Actions</th>
             </tr>
             {listOnly && <tr className="column-filter-row">
               <th><input aria-label="Filter by bill number" placeholder="Bill no." value={billColumnFilters.billNumber || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, billNumber: event.target.value })} /></th>
@@ -2011,7 +2019,7 @@ function BillsPage({ listOnly = false }) {
               <th><input aria-label="Filter by mobile" placeholder="Mobile" value={billColumnFilters.mobile || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, mobile: event.target.value })} /></th>
               <th><input aria-label="Filter by bill date" type="date" value={billColumnFilters.date || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, date: event.target.value })} /></th>
               <th><input aria-label="Filter by branch" placeholder="Branch" value={billColumnFilters.branch || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, branch: event.target.value })} /></th>
-              <th><input aria-label="Filter by payment details" placeholder="Payment" value={billColumnFilters.payment || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, payment: event.target.value })} /></th>
+              <th><input aria-label="Filter by payment details" placeholder="Payment" value={billColumnFilters.payment || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, payment: event.target.value })} /></th><th />
               <th><input aria-label="Filter by total" placeholder="Total" inputMode="decimal" value={billColumnFilters.total || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, total: event.target.value })} /></th>
               <th><input aria-label="Filter by paid amount" placeholder="Paid" inputMode="decimal" value={billColumnFilters.paid || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, paid: event.target.value })} /></th>
               <th><input aria-label="Filter by balance" placeholder="Balance" inputMode="decimal" value={billColumnFilters.balance || ''} onChange={(event) => setBillColumnFilters({ ...billColumnFilters, balance: event.target.value })} /></th>
@@ -2027,21 +2035,23 @@ function BillsPage({ listOnly = false }) {
                 <td>{String(bill.BillDate || '').slice(0, 10)}</td>
                 <td>{bill.BranchName || 'Head Office'}</td>
                 <td>{bill.PaymentMode || '—'}</td>
+                <td>{formatINR(bill.GSTAmount ?? (Number(bill.CGST || 0) + Number(bill.SGST || 0) + Number(bill.IGST || 0)))}</td>
                 <td>{formatINR(bill.NetAmount ?? bill.GrandTotal)}</td>
                 <td>{formatINR(bill.PaidAmount)}</td>
                 <td>{formatINR(Math.max(0, Number(bill.NetAmount ?? bill.GrandTotal ?? 0) - Number(bill.PaidAmount || 0)))}</td>
                 <td className="bill-actions">
                   <button type="button" className="table-btn" onClick={() => fetchBillDetail(bill, 'view')}>View</button>
                   {hasAccess('bills', 'canEdit') && <button type="button" className="table-btn" onClick={() => fetchBillDetail(bill, 'edit')}>Edit</button>}
-                  <button type="button" className="table-btn" onClick={() => fetchBillDetail(bill, 'print')}>Print</button>
+                  {canPrintBills && <button type="button" className="table-btn" onClick={() => fetchBillDetail(bill, 'print')}>Print</button>}
                   {hasAccess('bills', 'canDelete') && <button type="button" className="danger-btn" onClick={() => deleteBill(bill)}>Delete</button>}
                 </td>
               </tr>
             ))}
-            {!visibleBills.length && <tr><td colSpan="10">No bills match these filters.</td></tr>}
+            {!visibleBills.length && <tr><td colSpan="11">No bills match these filters.</td></tr>}
           </tbody>
           {listOnly && visibleBills.length > 0 && <tfoot><tr>
             <th colSpan="6">Filtered totals ({visibleBills.length} bills)</th>
+            <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Number(bill.GSTAmount ?? (Number(bill.CGST || 0) + Number(bill.SGST || 0) + Number(bill.IGST || 0))), 0))}</th>
             <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Number(bill.NetAmount ?? bill.GrandTotal ?? 0), 0))}</th>
             <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Number(bill.PaidAmount || 0), 0))}</th>
             <th>{formatINR(visibleBills.reduce((sum, bill) => sum + Math.max(0, Number(bill.NetAmount ?? bill.GrandTotal ?? 0) - Number(bill.PaidAmount || 0)), 0))}</th>
@@ -2090,7 +2100,6 @@ function BillsPage({ listOnly = false }) {
                   <div className="bill-view-section-title"><span className="bill-view-section-icon">GST</span><div><h3>Branch tax details</h3><p>Seller details from branch master</p></div></div>
                   <div className="bill-view-customer-grid">
                     <div><span>Branch GSTIN</span><strong>{viewingBill.BranchGSTIN || '—'}</strong></div>
-                    <div><span>State Code</span><strong>{viewingBill.BranchStateCode || '—'}</strong></div>
                   </div>
                 </section>
 
@@ -2101,7 +2110,7 @@ function BillsPage({ listOnly = false }) {
                       <thead><tr><th>Description</th><th>HSN</th><th>Staff / Unit</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
                       <tbody>
                         {viewingBill.Treatments?.map((row, index) => <tr key={`vt-${row.TreatmentId}-${index}`}><td><strong>{row.TreatmentName}</strong><small>Treatment</small>{row.Remarks && <small className="bill-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.StaffName || '—'}</td><td>1</td><td>{formatINR(row.Price)}</td><td className="bill-view-amount">{formatINR(row.Price)}</td></tr>)}
-                        {viewingBill.Items?.map((row, index) => <tr key={`vi-${row.ItemId}-${index}`}><td><strong>{row.ItemName}</strong><small>Product</small>{row.Remarks && <small className="bill-line-remarks">{row.Remarks}</small>}</td><td>—</td><td>{row.Unit || '—'}</td><td>{row.Quantity}</td><td>{formatINR(row.Rate)}</td><td className="bill-view-amount">{formatINR(row.LineTotal ?? row.Amount)}</td></tr>)}
+                        {viewingBill.Items?.map((row, index) => <tr key={`vi-${row.ItemId}-${index}`}><td><strong>{row.ItemName}</strong><small>Product</small>{row.Remarks && <small className="bill-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Unit || '—'}</td><td>{row.Quantity}</td><td>{formatINR(row.Rate)}</td><td className="bill-view-amount">{formatINR(row.LineTotal ?? row.Amount)}</td></tr>)}
                         {!viewingBill.Treatments?.length && !viewingBill.Items?.length && <tr><td colSpan="6" className="bill-view-empty">No line items found for this bill.</td></tr>}
                       </tbody>
                     </table>
@@ -2122,15 +2131,15 @@ function BillsPage({ listOnly = false }) {
         </section>
       </div>}
       {printBill && createPortal(<section className="bill-print-sheet">
-        <header className="bill-print-header"><div className="bill-print-logo"><img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTpREHJlB-BFvM1fM4fa40d7bnHSaG12BqNBMLnha022A&s" alt="Hair Wig House logo" onError={(event) => { event.currentTarget.src = '/hair-wig-house-logo.svg'; }} /></div><div className="bill-print-heading"><span>TAX INVOICE</span><h1>Sale Bill</h1><strong>{printBill.BillNumber}</strong></div></header>
+        <header className="bill-print-header"><div className="bill-print-logo"><img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTpREHJlB-BFvM1fM4fa40d7bnHSaG12BqNBMLnha022A&s" alt="Hair Wig House logo" onError={(event) => { event.currentTarget.src = '/hair-wig-house-logo.svg'; }} /></div><div className="bill-print-heading"><span>TAX INVOICE</span><h1>B2C · Sale Bill</h1><strong>{String(printBill.BillNumber || '').replace(/^[^-]+-/, '')}</strong></div></header>
         <div className="bill-print-branch"><div><strong>{printBill.BranchName || 'Hair Wig House'}</strong>{printBill.BranchAddress && <p>{printBill.BranchAddress}</p>}</div><span>{String(printBill.BillDate || '').slice(0, 10)}</span></div>
-        <div className="bill-print-tax"><span><b>GSTIN</b> {printBill.BranchGSTIN || '—'}</span><span><b>State Code</b> {printBill.BranchStateCode || '—'}</span></div>
+        <div className="bill-print-tax"><span><b>GSTIN</b> {printBill.BranchGSTIN || '—'}</span></div>
         <section className="bill-print-customer"><span className="bill-print-label">BILLED TO</span><h2>{printBill.CustomerName}</h2><p>{printBill.CustomerMobile}</p><p>{printBill.CustomerAddress}</p>{printBill.CustomerEmail && <p>{printBill.CustomerEmail}</p>}</section>
         <table className="bill-print-table"><thead><tr><th>Description</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>
           {(printBill.Treatments || printBill.TreatmentItems || printBill.SaleBillTreatments || []).map((row, index) => <tr key={`pt-${index}`}><td>{row.TreatmentName || row.Description || 'Treatment'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity ?? 1}</td><td>{formatINR(row.Price ?? row.Rate ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? row.Price ?? row.Rate ?? 0)}</td></tr>)}
           {(printBill.Items || printBill.BillItems || printBill.SaleBillItems || []).map((row, index) => <tr key={`pi-${index}`}><td>{row.ItemName || row.Description || 'Item'}{row.Remarks && <small className="bill-print-line-remarks">{row.Remarks}</small>}</td><td>{row.HSNCode || '—'}</td><td>{row.Quantity} {row.Unit}</td><td>{formatINR(row.Rate ?? row.Price ?? 0)}</td><td>{formatINR(row.LineTotal ?? row.Amount ?? 0)}</td></tr>)}
         </tbody></table>
-        <div className="bill-print-summary"><div className="bill-print-payment"><span className="bill-print-label">PAYMENT METHOD</span><strong>{printBill.PaymentMode || '—'}</strong></div><div className="bill-print-total"><span>Invoice total</span><strong>{formatINR(printBill.NetAmount)}</strong></div></div>
+        <div className="bill-print-summary"><div className="bill-print-payment"><span className="bill-print-label">PAYMENT METHOD</span><strong>{printBill.PaymentMode || '—'}</strong><span>GST amount: {formatINR(printBill.GSTAmount || 0)}</span><span>Discount: {formatINR(printBill.DiscountTotal || 0)}</span></div><div className="bill-print-total"><span>Invoice total</span><strong>{formatINR(printBill.NetAmount)}</strong></div></div>
         {printBill.Terms?.length > 0 && <section className="bill-print-terms"><h3>Terms &amp; Conditions</h3><ol>{printBill.Terms.map((term, index) => <li key={term.TermId || term.TermText || index}>{typeof term === 'string' ? term : term.TermText}</li>)}</ol></section>}
         <footer className="bill-print-footer"><span>Thank you for choosing Hair Wig House</span><span>We appreciate your business</span></footer>
       </section>, document.body)}
@@ -2140,7 +2149,7 @@ function BillsPage({ listOnly = false }) {
 
 function calculateInclusiveTax(amount, taxRate) {
   if (!amount || !taxRate) return 0;
-  return Math.round((amount * taxRate / (100 + taxRate)) * 100) / 100;
+  return Math.round((amount * taxRate / 100) * 100) / 100;
 }
 
 function PaymentsPage() {
