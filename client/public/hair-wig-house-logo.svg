@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 154" fill="none">
+  <path fill="#111" d="M8 8h25v45h18V8h26v88L58 121 34 97 8 81V8Zm156 0h-25v45h-18V8H95v88l19 25 24-24 26-16V8ZM50 77h23l17 20 17-20h23l-40 43L50 77Z"/>
+  <path fill="#d9a77d" d="M70 25c0-16 9-25 20-25s20 9 20 25l-4 28H74l-4-28Z"/>
+  <path fill="#171411" d="M70 28c2 8 9 13 20 13s18-5 20-13l3 19-8 13H75l-8-13 3-19Z"/>
+  <path fill="#f1c8a6" d="M77 52h26l-4 10H81l-4-10Z"/>
+  <text x="90" y="136" text-anchor="middle" fill="#b45223" font-family="Arial,Helvetica,sans-serif" font-size="20" font-weight="700" letter-spacing="3">HAIR</text>
+  <text x="90" y="151" text-anchor="middle" fill="#a8481f" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" letter-spacing="1.1">WIG HOUSE</text>
+</svg>

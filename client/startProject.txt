@@ -1,0 +1,1 @@
+Start-Process cmd.exe -ArgumentList '/k','npm start' -WorkingDirectory "$PWD\server"; Start-Process cmd.exe -ArgumentList '/k','npm run dev -- --host 0.0.0.0' -WorkingDirectory "$PWD\client"
